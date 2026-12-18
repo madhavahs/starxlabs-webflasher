@@ -1,0 +1,893 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import {
+  Check,
+  Copy,
+  Cpu,
+  Edit2,
+  ExternalLink,
+  Loader2,
+  Lock,
+  LogOut,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  BoardType,
+  DEFAULT_ESP_CONFIG,
+  DEFAULT_UNO_CONFIG,
+  FirmwareProfile,
+  FlashFreq,
+  FlashMode,
+  FlashSize,
+} from "@/lib/types";
+import { detectFirmwareConfig } from "@/lib/firmware-detect";
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export default function AdminPage() {
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [password, setPassword] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  const [firmwares, setFirmwares] = useState<FirmwareProfile[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<FirmwareProfile | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [createdShareId, setCreatedShareId] = useState<string | null>(null);
+
+  // Form state
+  const [name, setName] = useState("");
+  const [slug, setSlug] = useState("");
+  const [slugTouched, setSlugTouched] = useState(false);
+  const [version, setVersion] = useState("1.0.0");
+  const [description, setDescription] = useState("");
+  const [boardType, setBoardType] = useState<BoardType>("esp32");
+  const [enabled, setEnabled] = useState(true);
+  const [file, setFile] = useState<File | null>(null);
+
+  // ESP32 config
+  const [espBaudRate, setEspBaudRate] = useState(DEFAULT_ESP_CONFIG.baudRate);
+  const [espFlashOffset, setEspFlashOffset] = useState(DEFAULT_ESP_CONFIG.flashOffset);
+  const [espFlashMode, setEspFlashMode] = useState<FlashMode>(DEFAULT_ESP_CONFIG.flashMode);
+  const [espFlashFreq, setEspFlashFreq] = useState<FlashFreq>(DEFAULT_ESP_CONFIG.flashFreq);
+  const [espFlashSize, setEspFlashSize] = useState<FlashSize>(DEFAULT_ESP_CONFIG.flashSize);
+  const [espEraseAll, setEspEraseAll] = useState(DEFAULT_ESP_CONFIG.eraseAll);
+
+  // Uno config
+  const [unoBaudRate, setUnoBaudRate] = useState(DEFAULT_UNO_CONFIG.baudRate);
+  const [unoVerifyAfterFlash, setUnoVerifyAfterFlash] = useState(
+    DEFAULT_UNO_CONFIG.verifyAfterFlash
+  );
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [detectedSummary, setDetectedSummary] = useState("");
+
+  async function loadFirmwares() {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/admin/firmwares", { cache: "no-store" });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      const data = await res.json();
+      setFirmwares(Array.isArray(data.firmwares) ? data.firmwares : []);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((res) => res.json())
+      .then((data) => {
+        setAuthenticated(Boolean(data.authenticated));
+        if (data.authenticated) {
+          loadFirmwares();
+        }
+      })
+      .finally(() => setAuthChecked(true));
+  }, []);
+
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError("");
+    setLoggingIn(true);
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setAuthError(err.error || "Invalid password.");
+        return;
+      }
+      setAuthenticated(true);
+      setPassword("");
+      await loadFirmwares();
+    } finally {
+      setLoggingIn(false);
+    }
+  }
+
+  async function handleLogout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setAuthenticated(false);
+    setFirmwares([]);
+  }
+
+  function toSlugPreview(raw: string): string {
+    return raw
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  }
+
+  function openCreateModal() {
+    setEditing(null);
+    setName("");
+    setSlug("");
+    setSlugTouched(false);
+    setVersion("1.0.0");
+    setDescription("");
+    setBoardType("esp32");
+    setEnabled(true);
+    setFile(null);
+    setEspBaudRate(DEFAULT_ESP_CONFIG.baudRate);
+    setEspFlashOffset(DEFAULT_ESP_CONFIG.flashOffset);
+    setEspFlashMode(DEFAULT_ESP_CONFIG.flashMode);
+    setEspFlashFreq(DEFAULT_ESP_CONFIG.flashFreq);
+    setEspFlashSize(DEFAULT_ESP_CONFIG.flashSize);
+    setEspEraseAll(DEFAULT_ESP_CONFIG.eraseAll);
+    setUnoBaudRate(DEFAULT_UNO_CONFIG.baudRate);
+    setUnoVerifyAfterFlash(DEFAULT_UNO_CONFIG.verifyAfterFlash);
+    setShowAdvanced(false);
+    setDetectedSummary("");
+    setFormError("");
+    setModalOpen(true);
+  }
+
+  function openEditModal(fw: FirmwareProfile) {
+    setEditing(fw);
+    setName(fw.name);
+    setSlug(fw.slug || toSlugPreview(fw.name));
+    setSlugTouched(true);
+    setVersion(fw.version);
+    setDescription(fw.description);
+    setBoardType(fw.boardType);
+    setEnabled(fw.enabled);
+    setFile(null);
+    setEspBaudRate(fw.espConfig?.baudRate ?? DEFAULT_ESP_CONFIG.baudRate);
+    setEspFlashOffset(fw.espConfig?.flashOffset ?? DEFAULT_ESP_CONFIG.flashOffset);
+    setEspFlashMode(fw.espConfig?.flashMode ?? DEFAULT_ESP_CONFIG.flashMode);
+    setEspFlashFreq(fw.espConfig?.flashFreq ?? DEFAULT_ESP_CONFIG.flashFreq);
+    setEspFlashSize(
+      (fw.espConfig?.flashSize as string) === "detect"
+        ? "keep"
+        : fw.espConfig?.flashSize ?? DEFAULT_ESP_CONFIG.flashSize
+    );
+    setEspEraseAll(fw.espConfig?.eraseAll ?? DEFAULT_ESP_CONFIG.eraseAll);
+    setUnoBaudRate(fw.unoConfig?.baudRate ?? DEFAULT_UNO_CONFIG.baudRate);
+    setUnoVerifyAfterFlash(fw.unoConfig?.verifyAfterFlash ?? DEFAULT_UNO_CONFIG.verifyAfterFlash);
+    setShowAdvanced(false);
+    setDetectedSummary("");
+    setFormError("");
+    setModalOpen(true);
+  }
+
+  async function handleFileSelect(chosen: File | null) {
+    setFile(chosen);
+    setDetectedSummary("");
+    if (!chosen) return;
+
+    const headerSlice = await chosen.slice(0, Math.min(chosen.size, 0x1020)).arrayBuffer();
+    const bytes = new Uint8Array(headerSlice);
+    // Preserve actual file length for Uno <= 32KB heuristic when file > 0x1020
+    const probeBytes =
+      chosen.size > bytes.length
+        ? (() => {
+            const full = new Uint8Array(chosen.size);
+            full.set(bytes, 0);
+            return full;
+          })()
+        : bytes;
+
+    const detected = detectFirmwareConfig(chosen.name, probeBytes);
+    setBoardType(detected.boardType);
+    setDetectedSummary(detected.summary);
+
+    if (!name.trim()) {
+      const autoName = chosen.name.replace(/\.(bin|hex)$/i, "");
+      setName(autoName);
+      if (!slugTouched) {
+        setSlug(toSlugPreview(autoName));
+      }
+    }
+
+    if (detected.espConfig) {
+      setEspBaudRate(detected.espConfig.baudRate);
+      setEspFlashOffset(detected.espConfig.flashOffset);
+      setEspFlashMode(detected.espConfig.flashMode);
+      setEspFlashFreq(detected.espConfig.flashFreq);
+      setEspFlashSize(detected.espConfig.flashSize);
+      setEspEraseAll(detected.espConfig.eraseAll);
+    }
+    if (detected.unoConfig) {
+      setUnoBaudRate(detected.unoConfig.baudRate);
+      setUnoVerifyAfterFlash(detected.unoConfig.verifyAfterFlash);
+    }
+  }
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    setFormError("");
+
+    if (!editing && !file) {
+      setFormError("Please select a firmware file to upload.");
+      return;
+    }
+
+    const fd = new FormData();
+    fd.append("name", name);
+    if (slug.trim()) {
+      fd.append("slug", slug.trim());
+    }
+    fd.append("version", version);
+    fd.append("description", description);
+    fd.append("boardType", boardType);
+    fd.append("enabled", String(enabled));
+    if (file) {
+      fd.append("file", file);
+    }
+
+    if (boardType === "esp32") {
+      fd.append("espBaudRate", String(espBaudRate));
+      fd.append("espFlashOffset", espFlashOffset);
+      fd.append("espFlashMode", espFlashMode);
+      fd.append("espFlashFreq", espFlashFreq);
+      fd.append("espFlashSize", espFlashSize);
+      fd.append("espEraseAll", String(espEraseAll));
+    } else {
+      fd.append("unoBaudRate", String(unoBaudRate));
+      fd.append("unoVerifyAfterFlash", String(unoVerifyAfterFlash));
+    }
+
+    setSaving(true);
+    try {
+      const url = editing ? `/api/admin/firmwares/${editing.id}` : "/api/admin/firmwares";
+      const method = editing ? "PATCH" : "POST";
+      const res = await fetch(url, { method, body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFormError(data.error || "Failed to save firmware.");
+        return;
+      }
+      setModalOpen(false);
+      if (!editing && data.firmware) {
+        setCreatedShareId(data.firmware.slug || data.firmware.id);
+      }
+      await loadFirmwares();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggleEnabled(fw: FirmwareProfile) {
+    await fetch(`/api/admin/firmwares/${fw.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: !fw.enabled }),
+    });
+    await loadFirmwares();
+  }
+
+  async function handleDelete(fw: FirmwareProfile) {
+    if (!confirm(`Delete "${fw.name}" (v${fw.version})? This cannot be undone.`)) return;
+    await fetch(`/api/admin/firmwares/${fw.id}`, { method: "DELETE" });
+    if (createdShareId === fw.id) setCreatedShareId(null);
+    await loadFirmwares();
+  }
+
+  function getShareUrl(id: string): string {
+    const base = (process.env.NEXT_PUBLIC_FLASHER_BASE_URL || "").trim().replace(/\/+$/, "");
+    if (base) return `${base}/flash/${id}`;
+    if (typeof window === "undefined") return `/flash/${id}`;
+    return `${window.location.origin}/flash/${id}`;
+  }
+
+  async function handleCopyLink(id: string) {
+    await navigator.clipboard.writeText(getShareUrl(id));
+    setCopiedId(id);
+    setTimeout(() => {
+      setCopiedId((curr) => (curr === id ? null : curr));
+    }, 2000);
+  }
+
+  if (!authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-400">
+        <Loader2 className="h-6 w-6 animate-spin" />
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 shadow-xl">
+          <div className="mb-6 flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400 ring-1 ring-indigo-500/30">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-semibold text-white">StarxLabs WebFlasher</h1>
+              <p className="text-xs text-zinc-400">Admin Login</p>
+            </div>
+          </div>
+
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                Admin Password
+              </label>
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter admin password"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            {authError && <p className="text-xs text-rose-400">{authError}</p>}
+
+            <button
+              type="submit"
+              disabled={loggingIn}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+            >
+              {loggingIn && <Loader2 className="h-4 w-4 animate-spin" />}
+              Sign In
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-zinc-950 px-4 py-8">
+      <div className="mx-auto max-w-5xl">
+        {/* Top Bar */}
+        <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400 ring-1 ring-indigo-500/30">
+              <Cpu className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-xl font-semibold text-white">StarxLabs WebFlasher — Admin</h1>
+              <p className="text-xs text-zinc-400">
+                Upload .bin / .hex files and generate external user flasher links
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500"
+            >
+              <Plus className="h-4 w-4" />
+              Add Firmware
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Logout
+            </button>
+          </div>
+        </header>
+
+        {/* Newly Created Share Link Banner */}
+        {createdShareId && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm">
+            <div>
+              <p className="font-medium text-emerald-300">Firmware ready! Share this direct user link:</p>
+              <p className="mt-0.5 font-mono text-xs text-emerald-200/80">
+                {getShareUrl(createdShareId)}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyLink(createdShareId)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                {copiedId === createdShareId ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy Link
+                  </>
+                )}
+              </button>
+              <Link
+                href={`/flash/${createdShareId}`}
+                target="_blank"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Open
+              </Link>
+              <button
+                type="button"
+                onClick={() => setCreatedShareId(null)}
+                className="rounded-lg p-1 text-emerald-300/70 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Firmware List */}
+        {loading ? (
+          <div className="flex items-center gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-8 text-sm text-zinc-400">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            Loading firmwares...
+          </div>
+        ) : firmwares.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center">
+            <Cpu className="mx-auto mb-3 h-8 w-8 text-zinc-500" />
+            <p className="text-sm font-medium text-zinc-300">No firmwares uploaded yet</p>
+            <p className="mt-1 text-xs text-zinc-500">
+              Click &ldquo;Add Firmware&rdquo; to upload an ESP32 (.bin) or Arduino Uno (.bin / .hex) file.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/50">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-zinc-800 bg-zinc-900/80 text-xs uppercase text-zinc-400">
+                <tr>
+                  <th className="px-4 py-3">Firmware</th>
+                  <th className="px-4 py-3">Board</th>
+                  <th className="px-4 py-3">File</th>
+                  <th className="px-4 py-3">Admin Config</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">User Link</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {firmwares.map((fw) => (
+                  <tr key={fw.id} className="hover:bg-zinc-900/60">
+                    <td className="px-4 py-3.5">
+                      <div className="font-medium text-white">
+                        {fw.name}{" "}
+                        <span className="ml-1 rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-300">
+                          v{fw.version}
+                        </span>
+                      </div>
+                      {fw.description && (
+                        <div className="mt-0.5 text-xs text-zinc-400">{fw.description}</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                          fw.boardType === "esp32"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-sky-500/15 text-sky-300"
+                        }`}
+                      >
+                        {fw.boardType === "esp32" ? "ESP32" : "Arduino Uno"}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3.5 text-xs text-zinc-300">
+                      <div className="font-mono">{fw.fileName}</div>
+                      <div className="text-zinc-500">
+                        .{fw.fileFormat} • {formatBytes(fw.fileSize)}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5 text-xs text-zinc-400">
+                      {fw.boardType === "esp32" && fw.espConfig ? (
+                        <div>
+                          {fw.espConfig.baudRate} baud • Offset {fw.espConfig.flashOffset}
+                          <div>
+                            {fw.espConfig.flashMode.toUpperCase()} / {fw.espConfig.flashFreq} /{" "}
+                            {fw.espConfig.flashSize}
+                            {fw.espConfig.eraseAll ? " • EraseAll" : ""}
+                          </div>
+                        </div>
+                      ) : fw.unoConfig ? (
+                        <div>
+                          {fw.unoConfig.baudRate} baud •{" "}
+                          {fw.unoConfig.verifyAfterFlash ? "Verify ON" : "Verify OFF"}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleEnabled(fw)}
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                          fw.enabled
+                            ? "bg-indigo-500/20 text-indigo-300"
+                            : "bg-zinc-800 text-zinc-400"
+                        }`}
+                      >
+                        {fw.enabled ? "Enabled" : "Hidden"}
+                      </button>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyLink(fw.slug || fw.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-300 hover:border-indigo-500/50 hover:text-white"
+                          title="Copy direct user flasher link"
+                        >
+                          {copiedId === (fw.slug || fw.id) ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-400" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3 text-indigo-400" />
+                              Copy Link
+                            </>
+                          )}
+                        </button>
+                        <Link
+                          href={`/flash/${fw.slug || fw.id}`}
+                          target="_blank"
+                          className="rounded-lg border border-zinc-800 p-1 text-zinc-400 hover:border-zinc-700 hover:text-white"
+                          title="Open user link"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </Link>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(fw)}
+                          className="rounded-lg border border-zinc-800 p-1.5 text-zinc-300 hover:border-zinc-700 hover:text-white"
+                          title="Edit"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(fw)}
+                          className="rounded-lg border border-zinc-800 p-1.5 text-rose-400 hover:border-rose-500/40 hover:bg-rose-500/10"
+                          title="Delete"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Create / Edit Modal */}
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl">
+            <div className="mb-5 flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-white">
+                {editing ? "Edit Firmware" : "Add New Firmware"}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSave} className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">Name</label>
+                  <input
+                    required
+                    value={name}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setName(val);
+                      if (!slugTouched) {
+                        setSlug(toSlugPreview(val));
+                      }
+                    }}
+                    placeholder="e.g. Blink Code"
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">Version</label>
+                  <input
+                    required
+                    value={version}
+                    onChange={(e) => setVersion(e.target.value)}
+                    placeholder="1.0.0"
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  External Link Slug
+                </label>
+                <div className="flex items-center overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 focus-within:border-indigo-500">
+                  <span className="border-r border-zinc-800 bg-zinc-900/70 px-3 py-2 font-mono text-xs text-zinc-400">
+                    /flash/
+                  </span>
+                  <input
+                    value={slug}
+                    onChange={(e) => {
+                      setSlugTouched(true);
+                      setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"));
+                    }}
+                    placeholder="blink-code"
+                    className="w-full bg-transparent px-3 py-2 font-mono text-sm text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">Description</label>
+                <input
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Short description shown to end-users"
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">Target Board</label>
+                  <select
+                    value={boardType}
+                    onChange={(e) => setBoardType(e.target.value as BoardType)}
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+                  >
+                    <option value="esp32">ESP32 (.bin)</option>
+                    <option value="arduino-uno">Arduino Uno (.bin / .hex)</option>
+                  </select>
+                </div>
+
+                <div className="flex items-end pb-2">
+                  <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      onChange={(e) => setEnabled(e.target.checked)}
+                      className="h-4 w-4 rounded border-zinc-700 bg-zinc-950 text-indigo-600"
+                    />
+                    Visible to users
+                  </label>
+                </div>
+              </div>
+
+              {/* File Picker */}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Firmware File {editing ? "(leave empty to keep current)" : ""}
+                </label>
+                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-700 bg-zinc-950/70 px-4 py-4 text-sm text-zinc-300 hover:border-indigo-500">
+                  <Upload className="h-4 w-4 text-indigo-400" />
+                  <span>
+                    {file
+                      ? file.name
+                      : editing
+                      ? `Current: ${editing.fileName}`
+                      : boardType === "esp32"
+                      ? "Choose .bin file"
+                      : "Choose .bin or .hex file"}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".bin,.hex"
+                    onChange={(e) => {
+                      void handleFileSelect(e.target.files?.[0] ?? null);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+                {detectedSummary && (
+                  <p className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
+                    Auto-detected: {detectedSummary}
+                  </p>
+                )}
+              </div>
+
+              {/* Optional Board-Specific Admin Configuration (auto-configured by default) */}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="text-xs font-medium text-indigo-400 hover:text-indigo-300"
+                >
+                  {showAdvanced
+                    ? "Hide Advanced Flash Settings"
+                    : "Show Advanced Flash Settings (optional — auto-configured)"}
+                </button>
+              </div>
+
+              {showAdvanced && (
+                boardType === "esp32" ? (
+                  <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                      ESP32 Flash Configuration
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs text-zinc-400">Baud Rate</label>
+                        <select
+                          value={espBaudRate}
+                          onChange={(e) => setEspBaudRate(Number(e.target.value))}
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-sm text-white"
+                        >
+                          <option value={115200}>115200</option>
+                          <option value={230400}>230400</option>
+                          <option value={460800}>460800</option>
+                          <option value={921600}>921600</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs text-zinc-400">Flash Offset (Hex)</label>
+                        <input
+                          value={espFlashOffset}
+                          onChange={(e) => setEspFlashOffset(e.target.value)}
+                          placeholder="0x0 or 0x10000"
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 font-mono text-sm text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs text-zinc-400">Flash Mode</label>
+                        <select
+                          value={espFlashMode}
+                          onChange={(e) => setEspFlashMode(e.target.value as FlashMode)}
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-sm text-white"
+                        >
+                          <option value="keep">Keep / Auto</option>
+                          <option value="dio">DIO</option>
+                          <option value="qio">QIO</option>
+                          <option value="dout">DOUT</option>
+                          <option value="qout">QOUT</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs text-zinc-400">Flash Freq</label>
+                        <select
+                          value={espFlashFreq}
+                          onChange={(e) => setEspFlashFreq(e.target.value as FlashFreq)}
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-sm text-white"
+                        >
+                          <option value="keep">Keep / Auto</option>
+                          <option value="40m">40 MHz</option>
+                          <option value="80m">80 MHz</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs text-zinc-400">Flash Size</label>
+                        <select
+                          value={espFlashSize}
+                          onChange={(e) => setEspFlashSize(e.target.value as FlashSize)}
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-sm text-white"
+                        >
+                          <option value="keep">Keep / Auto</option>
+                          <option value="2MB">2 MB</option>
+                          <option value="4MB">4 MB</option>
+                          <option value="8MB">8 MB</option>
+                          <option value="16MB">16 MB</option>
+                        </select>
+                      </div>
+                      <div className="flex items-end pb-1">
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={espEraseAll}
+                            onChange={(e) => setEspEraseAll(e.target.checked)}
+                            className="h-4 w-4 rounded border-zinc-700 bg-zinc-900"
+                          />
+                          Erase all flash first
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-sky-400">
+                      Arduino Uno Configuration
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs text-zinc-400">Baud Rate</label>
+                        <select
+                          value={unoBaudRate}
+                          onChange={(e) => setUnoBaudRate(Number(e.target.value))}
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-sm text-white"
+                        >
+                          <option value={115200}>115200 (Optiboot)</option>
+                          <option value={57600}>57600 (Legacy)</option>
+                        </select>
+                      </div>
+                      <div className="flex items-end pb-1">
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={unoVerifyAfterFlash}
+                            onChange={(e) => setUnoVerifyAfterFlash(e.target.checked)}
+                            className="h-4 w-4 rounded border-zinc-700 bg-zinc-900"
+                          />
+                          Verify flash after upload
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                )
+              )}
+
+              {formError && <p className="text-xs text-rose-400">{formError}</p>}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="rounded-xl border border-zinc-800 px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {editing ? "Save Changes" : "Upload & Save"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
