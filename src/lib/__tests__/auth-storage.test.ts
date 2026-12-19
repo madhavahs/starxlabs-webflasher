@@ -106,14 +106,20 @@ describe("auth & storage", () => {
     const prevDataDir = process.env.WEBFLASHER_DATA_DIR;
     const prevVercel = process.env.VERCEL;
     const prevBlob = process.env.BLOB_READ_WRITE_TOKEN;
+    const prevStoreId = process.env.BLOB_STORE_ID;
     try {
       delete process.env.WEBFLASHER_DATA_DIR;
       process.env.VERCEL = "1";
       delete process.env.BLOB_READ_WRITE_TOKEN;
+      delete process.env.BLOB_STORE_ID;
       expect(getStorageMode()).toBe("ephemeral-tmp");
       expect(getDataDir()).toContain("webflasher-data");
 
       process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
+      expect(getStorageMode()).toBe("vercel-blob");
+
+      delete process.env.BLOB_READ_WRITE_TOKEN;
+      process.env.BLOB_STORE_ID = "store_test_123";
       expect(getStorageMode()).toBe("vercel-blob");
     } finally {
       if (prevDataDir !== undefined) process.env.WEBFLASHER_DATA_DIR = prevDataDir;
@@ -122,6 +128,8 @@ describe("auth & storage", () => {
       else delete process.env.VERCEL;
       if (prevBlob !== undefined) process.env.BLOB_READ_WRITE_TOKEN = prevBlob;
       else delete process.env.BLOB_READ_WRITE_TOKEN;
+      if (prevStoreId !== undefined) process.env.BLOB_STORE_ID = prevStoreId;
+      else delete process.env.BLOB_STORE_ID;
     }
   });
 });

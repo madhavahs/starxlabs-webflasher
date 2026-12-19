@@ -26,7 +26,7 @@ let detectedBlobAccess: BlobAccessMode | null = null;
 
 /** Determine which storage backend is active based on environment variables. */
 export function getStorageMode(): StorageMode {
-  if (process.env.BLOB_READ_WRITE_TOKEN) {
+  if (process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID) {
     return "vercel-blob";
   }
   if (process.env.WEBFLASHER_DATA_DIR) {
