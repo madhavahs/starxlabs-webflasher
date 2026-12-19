@@ -10,12 +10,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid admin password." }, { status: 401 });
     }
 
+    const isHttps =
+      req.nextUrl.protocol === "https:" ||
+      req.headers.get("x-forwarded-proto") === "https";
+
     const token = createSessionToken();
     const res = NextResponse.json({ authenticated: true });
     res.cookies.set(ADMIN_COOKIE_NAME, token, {
       httpOnly: true,
       sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
+      secure: isHttps,
       path: "/",
       maxAge: 60 * 60 * 24,
     });

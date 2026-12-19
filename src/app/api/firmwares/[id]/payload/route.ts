@@ -1,19 +1,43 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getFirmwareByIdOrSlug, readFirmwareBytes } from "@/lib/storage";
+import { getFirmwareByIdOrSlug, readFirmwareBytes, readFirmwareStream } from "@/lib/storage";
 import { FlashPayloadResponse } from "@/lib/types";
 
 interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
-export async function GET(_req: NextRequest, context: RouteContext) {
+export async function GET(req: NextRequest, context: RouteContext) {
   const { id } = await context.params;
   const profile = await getFirmwareByIdOrSlug(decodeURIComponent(id));
   if (!profile || !profile.enabled) {
     return NextResponse.json({ error: "Firmware not found." }, { status: 404 });
   }
 
+  const wantsRaw =
+    req.nextUrl.searchParams.get("raw") === "1" ||
+    req.headers.get("accept")?.includes("application/octet-stream");
+
   try {
+    if (wantsRaw) {
+      const stream = await readFirmwareStream(profile);
+      const headers: Record<string, string> = {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(profile.fileSize),
+        "X-Firmware-Id": profile.id,
+        "X-Board-Type": profile.boardType,
+        "X-File-Format": profile.fileFormat,
+        "Cache-Control": "no-store, no-cache, must-revalidate, private",
+        "X-Content-Type-Options": "nosniff",
+      };
+      if (profile.espConfig) {
+        headers["X-Esp-Config"] = JSON.stringify(profile.espConfig);
+      }
+      if (profile.unoConfig) {
+        headers["X-Uno-Config"] = JSON.stringify(profile.unoConfig);
+      }
+      return new NextResponse(stream, { status: 200, headers });
+    }
+
     const bytes = await readFirmwareBytes(profile);
     const payload: FlashPayloadResponse = {
       id: profile.id,

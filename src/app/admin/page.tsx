@@ -25,6 +25,7 @@ import {
   FlashMode,
   FlashSize,
 } from "@/lib/types";
+import { upload } from "@vercel/blob/client";
 import { detectFirmwareConfig } from "@/lib/firmware-detect";
 
 function formatBytes(bytes: number): string {
@@ -41,6 +42,8 @@ export default function AdminPage() {
   const [loggingIn, setLoggingIn] = useState(false);
 
   const [firmwares, setFirmwares] = useState<FirmwareProfile[]>([]);
+  const [storageMode, setStorageMode] = useState<string>("filesystem");
+  const [blobAccess, setBlobAccess] = useState<"private" | "public">("private");
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<FirmwareProfile | null>(null);
@@ -85,6 +88,10 @@ export default function AdminPage() {
       }
       const data = await res.json();
       setFirmwares(Array.isArray(data.firmwares) ? data.firmwares : []);
+      if (data.storageMode) setStorageMode(data.storageMode);
+      if (data.blobAccess === "public" || data.blobAccess === "private") {
+        setBlobAccess(data.blobAccess);
+      }
     } finally {
       setLoading(false);
     }
@@ -252,24 +259,37 @@ export default function AdminPage() {
     fd.append("description", description);
     fd.append("boardType", boardType);
     fd.append("enabled", String(enabled));
-    if (file) {
-      fd.append("file", file);
-    }
-
-    if (boardType === "esp32") {
-      fd.append("espBaudRate", String(espBaudRate));
-      fd.append("espFlashOffset", espFlashOffset);
-      fd.append("espFlashMode", espFlashMode);
-      fd.append("espFlashFreq", espFlashFreq);
-      fd.append("espFlashSize", espFlashSize);
-      fd.append("espEraseAll", String(espEraseAll));
-    } else {
-      fd.append("unoBaudRate", String(unoBaudRate));
-      fd.append("unoVerifyAfterFlash", String(unoVerifyAfterFlash));
-    }
-
     setSaving(true);
     try {
+      if (file) {
+        if (storageMode === "vercel-blob" && file.size > 4 * 1024 * 1024) {
+          const ext = file.name.toLowerCase().endsWith(".hex") ? ".hex" : ".bin";
+          const blobId = editing?.id || crypto.randomUUID();
+          const pathname = `webflasher/uploads/${blobId}${ext}`;
+          const uploaded = await upload(pathname, file, {
+            access: blobAccess,
+            handleUploadUrl: "/api/admin/blob-upload",
+            multipart: file.size > 8 * 1024 * 1024,
+          });
+          fd.append("blobPathname", uploaded.pathname);
+          fd.append("fileName", file.name);
+        } else {
+          fd.append("file", file);
+        }
+      }
+
+      if (boardType === "esp32") {
+        fd.append("espBaudRate", String(espBaudRate));
+        fd.append("espFlashOffset", espFlashOffset);
+        fd.append("espFlashMode", espFlashMode);
+        fd.append("espFlashFreq", espFlashFreq);
+        fd.append("espFlashSize", espFlashSize);
+        fd.append("espEraseAll", String(espEraseAll));
+      } else {
+        fd.append("unoBaudRate", String(unoBaudRate));
+        fd.append("unoVerifyAfterFlash", String(unoVerifyAfterFlash));
+      }
+
       const url = editing ? `/api/admin/firmwares/${editing.id}` : "/api/admin/firmwares";
       const method = editing ? "PATCH" : "POST";
       const res = await fetch(url, { method, body: fd });
@@ -283,6 +303,8 @@ export default function AdminPage() {
         setCreatedShareId(data.firmware.slug || data.firmware.id);
       }
       await loadFirmwares();
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : "Failed to save firmware.");
     } finally {
       setSaving(false);
     }
@@ -408,6 +430,16 @@ export default function AdminPage() {
             </button>
           </div>
         </header>
+
+        {/* Ephemeral Storage Warning Banner */}
+        {storageMode === "ephemeral-tmp" && (
+          <div className="mb-6 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+            <strong className="font-semibold text-amber-300">Ephemeral Storage Active:</strong>{" "}
+            Uploaded firmwares are stored in temporary <code>/tmp</code> storage and will be lost
+            between serverless invocations. Connect a Vercel Blob store (
+            <code>BLOB_READ_WRITE_TOKEN</code>) for persistent storage.
+          </div>
+        )}
 
         {/* Newly Created Share Link Banner */}
         {createdShareId && (

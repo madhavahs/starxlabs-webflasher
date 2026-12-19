@@ -36,10 +36,17 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       ? parseBoardType(form.get("boardType"))
       : existing.boardType;
 
+    const blobPathname = form.has("blobPathname")
+      ? String(form.get("blobPathname")).trim()
+      : undefined;
+    const blobFileName = form.has("fileName") ? String(form.get("fileName")).trim() : undefined;
+
     const file = form.get("file");
     let fileName: string | undefined;
     let fileBuffer: Buffer | undefined;
-    if (file instanceof File && file.size > 0) {
+    if (blobPathname && blobFileName) {
+      fileName = blobFileName;
+    } else if (file instanceof File && file.size > 0) {
       fileName = file.name;
       fileBuffer = Buffer.from(await file.arrayBuffer());
     }
@@ -53,6 +60,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       enabled: form.has("enabled") ? form.get("enabled") !== "false" : undefined,
       fileName,
       fileBuffer,
+      blobPathname,
       espConfig: boardType === "esp32" ? parseEspConfigFromForm(form) : undefined,
       unoConfig: boardType === "arduino-uno" ? parseUnoConfigFromForm(form) : undefined,
     });

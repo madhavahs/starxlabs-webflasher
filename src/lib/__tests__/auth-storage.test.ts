@@ -6,9 +6,12 @@ import { createSessionToken, verifyAdminPassword, verifySessionToken } from "../
 import {
   createFirmware,
   deleteFirmware,
+  getDataDir,
   getFirmwareByIdOrSlug,
+  getStorageMode,
   listFirmwares,
   readFirmwareBytes,
+  readFirmwareStream,
   toPublicProfile,
   updateFirmware,
 } from "../storage";
@@ -66,6 +69,10 @@ describe("auth & storage", () => {
     const bytes = await readFirmwareBytes(created);
     expect(Array.from(bytes)).toEqual([0xe9, 0x01, 0x02, 0x03]);
 
+    const stream = await readFirmwareStream(created);
+    const streamedBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    expect(Array.from(streamedBytes)).toEqual([0xe9, 0x01, 0x02, 0x03]);
+
     const updated = await updateFirmware(created.id, { enabled: false, version: "1.2.1" });
     expect(updated?.enabled).toBe(false);
     expect(updated?.version).toBe("1.2.1");
@@ -90,5 +97,31 @@ describe("auth & storage", () => {
         fileBuffer: Buffer.from(":00000001FF"),
       })
     ).rejects.toThrow(/\.bin/);
+  });
+
+  it("selects storage mode and data dir from environment variables", () => {
+    expect(getStorageMode()).toBe("filesystem");
+    expect(getDataDir()).toBe(tempDir);
+
+    const prevDataDir = process.env.WEBFLASHER_DATA_DIR;
+    const prevVercel = process.env.VERCEL;
+    const prevBlob = process.env.BLOB_READ_WRITE_TOKEN;
+    try {
+      delete process.env.WEBFLASHER_DATA_DIR;
+      process.env.VERCEL = "1";
+      delete process.env.BLOB_READ_WRITE_TOKEN;
+      expect(getStorageMode()).toBe("ephemeral-tmp");
+      expect(getDataDir()).toContain("webflasher-data");
+
+      process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test";
+      expect(getStorageMode()).toBe("vercel-blob");
+    } finally {
+      if (prevDataDir !== undefined) process.env.WEBFLASHER_DATA_DIR = prevDataDir;
+      else delete process.env.WEBFLASHER_DATA_DIR;
+      if (prevVercel !== undefined) process.env.VERCEL = prevVercel;
+      else delete process.env.VERCEL;
+      if (prevBlob !== undefined) process.env.BLOB_READ_WRITE_TOKEN = prevBlob;
+      else delete process.env.BLOB_READ_WRITE_TOKEN;
+    }
   });
 });

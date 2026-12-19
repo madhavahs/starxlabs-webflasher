@@ -1,6 +1,10 @@
 import fs from "fs/promises";
+import fsSync from "fs";
+import os from "os";
 import path from "path";
 import crypto from "crypto";
+import { Readable } from "stream";
+import { del, get, head, put } from "@vercel/blob";
 import {
   BoardType,
   DEFAULT_ESP_CONFIG,
@@ -12,9 +16,72 @@ import {
 } from "./types";
 
 const MAX_FILE_SIZE_BYTES = 16 * 1024 * 1024; // 16 MB
+const BLOB_METADATA_PATH = "webflasher/firmwares.json";
+export const BLOB_UPLOADS_PREFIX = "webflasher/uploads/";
+
+export type StorageMode = "vercel-blob" | "filesystem" | "ephemeral-tmp";
+export type BlobAccessMode = "private" | "public";
+
+let detectedBlobAccess: BlobAccessMode | null = null;
+
+/** Determine which storage backend is active based on environment variables. */
+export function getStorageMode(): StorageMode {
+  if (process.env.BLOB_READ_WRITE_TOKEN) {
+    return "vercel-blob";
+  }
+  if (process.env.WEBFLASHER_DATA_DIR) {
+    return "filesystem";
+  }
+  if (process.env.VERCEL) {
+    return "ephemeral-tmp";
+  }
+  return "filesystem";
+}
+
+export function getBlobAccessMode(): BlobAccessMode {
+  const configured = process.env.BLOB_ACCESS?.toLowerCase();
+  if (configured === "public" || configured === "private") {
+    return configured;
+  }
+  return detectedBlobAccess ?? "private";
+}
+
+function isBlobAccessError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: string; message?: string };
+  return (
+    e.name === "BlobAccessError" ||
+    Boolean(e.message && /access.*(private|public)|public.*store|private.*store/i.test(e.message))
+  );
+}
+
+async function withBlobAccess<T>(fn: (access: BlobAccessMode) => Promise<T>): Promise<T> {
+  const initial = getBlobAccessMode();
+  try {
+    const res = await fn(initial);
+    if (!process.env.BLOB_ACCESS) {
+      detectedBlobAccess = initial;
+    }
+    return res;
+  } catch (err) {
+    if (!process.env.BLOB_ACCESS && isBlobAccessError(err)) {
+      const fallback: BlobAccessMode = initial === "private" ? "public" : "private";
+      const res = await fn(fallback);
+      detectedBlobAccess = fallback;
+      return res;
+    }
+    throw err;
+  }
+}
 
 export function getDataDir(): string {
-  return process.env.WEBFLASHER_DATA_DIR || path.join(process.cwd(), "data");
+  if (process.env.WEBFLASHER_DATA_DIR) {
+    return process.env.WEBFLASHER_DATA_DIR;
+  }
+  if (process.env.VERCEL) {
+    return path.join(os.tmpdir(), "webflasher-data");
+  }
+  return path.join(process.cwd(), "data");
 }
 
 function getMetadataPath(): string {
@@ -30,8 +97,33 @@ async function ensureDirs(): Promise<void> {
   await fs.mkdir(getUploadsDir(), { recursive: true });
 }
 
-/** Read all firmware profiles from the JSON store. */
+function isNotFoundBlobError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: string; message?: string };
+  return e.name === "BlobNotFoundError" || Boolean(e.message && /not found/i.test(e.message));
+}
+
+/** Read all firmware profiles from the active store. */
 export async function listFirmwares(): Promise<FirmwareProfile[]> {
+  if (getStorageMode() === "vercel-blob") {
+    try {
+      const result = await withBlobAccess((access) =>
+        get(BLOB_METADATA_PATH, { access, useCache: false })
+      );
+      if (!result || result.statusCode !== 200 || !result.stream) {
+        return [];
+      }
+      const raw = await new Response(result.stream).text();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (err) {
+      if (isNotFoundBlobError(err)) {
+        return [];
+      }
+      throw err;
+    }
+  }
+
   await ensureDirs();
   try {
     const raw = await fs.readFile(getMetadataPath(), "utf8");
@@ -46,10 +138,24 @@ export async function listFirmwares(): Promise<FirmwareProfile[]> {
 }
 
 async function writeFirmwares(items: FirmwareProfile[]): Promise<void> {
+  const json = JSON.stringify(items, null, 2);
+
+  if (getStorageMode() === "vercel-blob") {
+    await withBlobAccess((access) =>
+      put(BLOB_METADATA_PATH, json, {
+        access,
+        allowOverwrite: true,
+        addRandomSuffix: false,
+        contentType: "application/json",
+      })
+    );
+    return;
+  }
+
   await ensureDirs();
   const target = getMetadataPath();
   const tmp = `${target}.${crypto.randomUUID()}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(items, null, 2), "utf8");
+  await fs.writeFile(tmp, json, "utf8");
   await fs.rename(tmp, target);
 }
 
@@ -119,6 +225,17 @@ export function validateFirmwareFile(
   return ext === ".hex" ? "hex" : "bin";
 }
 
+function validateBlobUploadPathname(blobPathname: string): string {
+  if (!blobPathname.startsWith(BLOB_UPLOADS_PREFIX)) {
+    throw new Error("Invalid firmware blob pathname.");
+  }
+  const storedFileName = blobPathname.slice(BLOB_UPLOADS_PREFIX.length);
+  if (!storedFileName || storedFileName.includes("/") || storedFileName.includes("..")) {
+    throw new Error("Invalid firmware blob filename.");
+  }
+  return storedFileName;
+}
+
 export interface CreateFirmwareInput {
   name: string;
   slug?: string;
@@ -127,21 +244,54 @@ export interface CreateFirmwareInput {
   boardType: BoardType;
   enabled: boolean;
   fileName: string;
-  fileBuffer: Buffer;
+  fileBuffer?: Buffer;
+  blobPathname?: string;
   espConfig?: Partial<EspConfig>;
   unoConfig?: Partial<UnoConfig>;
 }
 
 /** Create a new firmware profile and persist its binary/hex payload outside public/. */
 export async function createFirmware(input: CreateFirmwareInput): Promise<FirmwareProfile> {
-  const fileFormat = validateFirmwareFile(input.boardType, input.fileName, input.fileBuffer.length);
-  const id = crypto.randomUUID();
-  const storedFileName = `${id}.${fileFormat}`;
+  const mode = getStorageMode();
+  let id: string = crypto.randomUUID();
+  let storedFileName: string;
+  let fileFormat: "bin" | "hex";
+  let fileSize: number;
+
+  if (input.blobPathname) {
+    if (mode !== "vercel-blob") {
+      throw new Error("Direct blob upload is only supported when Vercel Blob is enabled.");
+    }
+    storedFileName = validateBlobUploadPathname(input.blobPathname);
+    const meta = await head(input.blobPathname);
+    fileSize = meta.size;
+    fileFormat = validateFirmwareFile(input.boardType, input.fileName, fileSize);
+    const parsedId = path.basename(storedFileName, path.extname(storedFileName));
+    if (parsedId) id = parsedId;
+  } else if (input.fileBuffer) {
+    fileSize = input.fileBuffer.length;
+    fileFormat = validateFirmwareFile(input.boardType, input.fileName, fileSize);
+    storedFileName = `${id}.${fileFormat}`;
+
+    if (mode === "vercel-blob") {
+      const buffer = input.fileBuffer;
+      await withBlobAccess((access) =>
+        put(`${BLOB_UPLOADS_PREFIX}${storedFileName}`, buffer, {
+          access,
+          allowOverwrite: true,
+          addRandomSuffix: false,
+          contentType: "application/octet-stream",
+        })
+      );
+    } else {
+      await ensureDirs();
+      await fs.writeFile(path.join(getUploadsDir(), storedFileName), input.fileBuffer);
+    }
+  } else {
+    throw new Error("Firmware file is required.");
+  }
+
   const now = new Date().toISOString();
-
-  await ensureDirs();
-  await fs.writeFile(path.join(getUploadsDir(), storedFileName), input.fileBuffer);
-
   const all = await listFirmwares();
   const slug = resolveUniqueSlug(input.slug?.trim() || input.name, all);
 
@@ -155,7 +305,7 @@ export async function createFirmware(input: CreateFirmwareInput): Promise<Firmwa
     enabled: input.enabled,
     fileName: path.basename(input.fileName),
     fileFormat,
-    fileSize: input.fileBuffer.length,
+    fileSize,
     storedFileName,
     ...(input.boardType === "esp32"
       ? { espConfig: { ...DEFAULT_ESP_CONFIG, ...input.espConfig } }
@@ -189,6 +339,7 @@ export interface UpdateFirmwareInput {
   enabled?: boolean;
   fileName?: string;
   fileBuffer?: Buffer;
+  blobPathname?: string;
   espConfig?: Partial<EspConfig>;
   unoConfig?: Partial<UnoConfig>;
 }
@@ -202,6 +353,7 @@ export async function updateFirmware(
   const idx = all.findIndex((item) => item.id === id);
   if (idx === -1) return null;
 
+  const mode = getStorageMode();
   const existing = all[idx];
   const nextBoard = input.boardType ?? existing.boardType;
 
@@ -210,13 +362,41 @@ export async function updateFirmware(
   let fileSize = existing.fileSize;
   let storedFileName = existing.storedFileName;
 
-  if (input.fileBuffer && input.fileName) {
+  if (input.blobPathname && input.fileName) {
+    if (mode !== "vercel-blob") {
+      throw new Error("Direct blob upload is only supported when Vercel Blob is enabled.");
+    }
+    const nextStored = validateBlobUploadPathname(input.blobPathname);
+    const meta = await head(input.blobPathname);
+    fileFormat = validateFirmwareFile(nextBoard, input.fileName, meta.size);
+    if (nextStored !== existing.storedFileName) {
+      await del(`${BLOB_UPLOADS_PREFIX}${existing.storedFileName}`).catch(() => {});
+    }
+    fileName = path.basename(input.fileName);
+    fileSize = meta.size;
+    storedFileName = nextStored;
+  } else if (input.fileBuffer && input.fileName) {
     fileFormat = validateFirmwareFile(nextBoard, input.fileName, input.fileBuffer.length);
     const nextStored = `${id}.${fileFormat}`;
-    await ensureDirs();
-    await fs.writeFile(path.join(getUploadsDir(), nextStored), input.fileBuffer);
-    if (nextStored !== existing.storedFileName) {
-      await fs.rm(path.join(getUploadsDir(), existing.storedFileName), { force: true });
+    if (mode === "vercel-blob") {
+      const buffer = input.fileBuffer;
+      await withBlobAccess((access) =>
+        put(`${BLOB_UPLOADS_PREFIX}${nextStored}`, buffer, {
+          access,
+          allowOverwrite: true,
+          addRandomSuffix: false,
+          contentType: "application/octet-stream",
+        })
+      );
+      if (nextStored !== existing.storedFileName) {
+        await del(`${BLOB_UPLOADS_PREFIX}${existing.storedFileName}`).catch(() => {});
+      }
+    } else {
+      await ensureDirs();
+      await fs.writeFile(path.join(getUploadsDir(), nextStored), input.fileBuffer);
+      if (nextStored !== existing.storedFileName) {
+        await fs.rm(path.join(getUploadsDir(), existing.storedFileName), { force: true });
+      }
     }
     fileName = path.basename(input.fileName);
     fileSize = input.fileBuffer.length;
@@ -264,12 +444,41 @@ export async function deleteFirmware(id: string): Promise<boolean> {
 
   const remaining = all.filter((item) => item.id !== id);
   await writeFirmwares(remaining);
-  await fs.rm(path.join(getUploadsDir(), target.storedFileName), { force: true });
+
+  if (getStorageMode() === "vercel-blob") {
+    await del(`${BLOB_UPLOADS_PREFIX}${target.storedFileName}`).catch(() => {});
+  } else {
+    await fs.rm(path.join(getUploadsDir(), target.storedFileName), { force: true });
+  }
   return true;
+}
+
+/** Stream the raw bytes of a stored firmware file without buffering the whole file in JSON. */
+export async function readFirmwareStream(
+  profile: FirmwareProfile
+): Promise<ReadableStream<Uint8Array>> {
+  if (getStorageMode() === "vercel-blob") {
+    const result = await withBlobAccess((access) =>
+      get(`${BLOB_UPLOADS_PREFIX}${profile.storedFileName}`, { access, useCache: false })
+    );
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      throw new Error("Firmware blob not found.");
+    }
+    return result.stream;
+  }
+
+  const filePath = path.join(getUploadsDir(), profile.storedFileName);
+  await fs.access(filePath);
+  return Readable.toWeb(fsSync.createReadStream(filePath)) as ReadableStream<Uint8Array>;
 }
 
 /** Read the raw bytes of a stored firmware file. */
 export async function readFirmwareBytes(profile: FirmwareProfile): Promise<Buffer> {
+  if (getStorageMode() === "vercel-blob") {
+    const stream = await readFirmwareStream(profile);
+    return Buffer.from(await new Response(stream).arrayBuffer());
+  }
+
   const filePath = path.join(getUploadsDir(), profile.storedFileName);
   return fs.readFile(filePath);
 }

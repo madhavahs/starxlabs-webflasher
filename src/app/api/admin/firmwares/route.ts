@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminRequest } from "@/lib/auth";
-import { createFirmware, listFirmwares } from "@/lib/storage";
+import {
+  createFirmware,
+  getBlobAccessMode,
+  getStorageMode,
+  listFirmwares,
+} from "@/lib/storage";
 import { parseBoardType, parseEspConfigFromForm, parseUnoConfigFromForm } from "@/lib/form-parse";
 import { detectFirmwareConfig } from "@/lib/firmware-detect";
 
@@ -9,7 +14,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const firmwares = await listFirmwares();
-  return NextResponse.json({ firmwares });
+  return NextResponse.json({
+    firmwares,
+    storageMode: getStorageMode(),
+    blobAccess: getBlobAccessMode(),
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -29,16 +38,26 @@ export async function POST(req: NextRequest) {
     const description = String(form.get("description") ?? "").trim();
     const enabled = form.get("enabled") !== "false";
 
+    const blobPathname = form.has("blobPathname")
+      ? String(form.get("blobPathname")).trim()
+      : undefined;
+    const blobFileName = form.has("fileName") ? String(form.get("fileName")).trim() : undefined;
+
     const file = form.get("file");
-    if (!(file instanceof File)) {
+    let fileName: string;
+    let fileBuffer: Buffer | undefined;
+
+    if (blobPathname && blobFileName) {
+      fileName = blobFileName;
+    } else if (file instanceof File) {
+      fileName = file.name;
+      fileBuffer = Buffer.from(await file.arrayBuffer());
+    } else {
       return NextResponse.json({ error: "Firmware file is required." }, { status: 400 });
     }
 
-    const arrayBuffer = await file.arrayBuffer();
-    const fileBuffer = Buffer.from(arrayBuffer);
-
     const rawBoard = form.get("boardType");
-    const detected = detectFirmwareConfig(file.name, fileBuffer);
+    const detected = detectFirmwareConfig(fileName, fileBuffer ?? Buffer.alloc(0));
     const boardType = rawBoard ? parseBoardType(rawBoard) : detected.boardType;
 
     const created = await createFirmware({
@@ -48,8 +67,9 @@ export async function POST(req: NextRequest) {
       description,
       boardType,
       enabled,
-      fileName: file.name,
+      fileName,
       fileBuffer,
+      blobPathname,
       espConfig:
         boardType === "esp32"
           ? rawBoard
