@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import FlasherClient from "@/components/FlasherClient";
 
 export default function RootPage() {
-  redirect("/admin");
+  return <FlasherClient />;
 }
