@@ -4,7 +4,6 @@ import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
-  Cpu,
   Download,
   HelpCircle,
   Info,
@@ -225,9 +224,11 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
         {/* Header */}
         <header className="mb-8 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400 ring-1 ring-indigo-500/30">
-              <Cpu className="h-6 w-6" />
-            </div>
+            <img
+              src="/logo.jpeg"
+              alt="StarxLabs"
+              className="h-12 w-12 shrink-0 rounded-full object-cover ring-1 ring-sky-500/40"
+            />
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
                 StarxLabs WebFlasher

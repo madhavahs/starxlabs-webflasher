@@ -16,10 +16,26 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function ensurePortClosed(port: WebSerialPort): Promise<void> {
   if (port.readable || port.writable) {
     try {
-      await port.close();
+      await withTimeout(port.close(), 2000, "Port close timed out.");
     } catch {
       // ignore if port is already closing/closed
     }
@@ -29,12 +45,16 @@ async function ensurePortClosed(port: WebSerialPort): Promise<void> {
 
 async function safeDisconnect(port: WebSerialPort, transport: Transport): Promise<void> {
   try {
-    await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    await withTimeout(
+      port.setSignals({ dataTerminalReady: false, requestToSend: false }),
+      1000,
+      "Signal reset timed out."
+    );
   } catch {
     // ignore if port already closed
   }
   try {
-    await transport.disconnect();
+    await withTimeout(transport.disconnect(), 2000, "Disconnect timed out.");
   } catch {
     // ignore if already disconnected
   }
@@ -60,36 +80,46 @@ async function connectWithRetries(
 
   await ensurePortClosed(port);
 
-  const modes: Array<"default_reset" | "no_reset"> = [
-    "default_reset",
-    "no_reset",
-    "default_reset",
+  const attempts: Array<{ mode: "default_reset" | "no_reset"; label: string }> = [
+    { mode: "default_reset", label: "Connecting to ESP32... (1/3)" },
+    {
+      mode: "no_reset",
+      label: "Retrying ESP32... (2/3 — hold BOOT button if stuck)",
+    },
+    {
+      mode: "default_reset",
+      label: "Retrying ESP32... (3/3 — hold BOOT and tap EN/RESET)",
+    },
   ];
 
   let lastError: unknown;
-  for (let i = 0; i < modes.length; i++) {
+  for (let i = 0; i < attempts.length; i++) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const transport = new Transport(port as any, false);
     const loader = new ESPLoader({
       transport,
       baudrate: baudRate,
       romBaudrate: 115200,
-      serialOptions: { bufferSize: 16384 },
+      serialOptions: { bufferSize: 8192 },
       terminal: noopTerminal,
     });
 
     try {
       onProgress({
         stage: "connecting",
-        percent: 8,
-        message: i === 0 ? "Connecting to ESP32..." : "Retrying ESP32 connection...",
+        percent: 6 + i * 2,
+        message: attempts[i].label,
       });
-      await loader.main(modes[i]);
+      await withTimeout(
+        loader.main(attempts[i].mode),
+        12000,
+        "Timed out waiting for ESP32 bootloader response. Hold BOOT, tap EN/RESET, and try again."
+      );
       return { transport, loader };
     } catch (err) {
       lastError = err;
       await safeDisconnect(port, transport);
-      await sleep(200);
+      await sleep(250);
     }
   }
 
@@ -121,6 +151,7 @@ export async function flashEsp32(
     const binaryData = uint8ToBinaryString(rawBytes);
     const effectiveFlashSize =
       (config.flashSize as string) === "detect" ? "keep" : config.flashSize;
+    let lastPct = -1;
 
     await loader.writeFlash({
       fileArray: [{ data: binaryData, address }],
@@ -133,6 +164,8 @@ export async function flashEsp32(
         if (total <= 0) return;
         const ratio = Math.min(1, Math.max(0, written / total));
         const pct = 15 + Math.round(ratio * 82);
+        if (pct === lastPct) return;
+        lastPct = pct;
         onProgress({
           stage: "flashing",
           percent: pct,

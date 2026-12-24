@@ -11,7 +11,6 @@ import {
   KeyRound,
   Layers,
   Loader2,
-  Lock,
   LogOut,
   Plus,
   Settings,
@@ -630,9 +629,11 @@ export default function AdminPage() {
       <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4">
         <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 shadow-xl">
           <div className="mb-6 flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400 ring-1 ring-indigo-500/30">
-              <Lock className="h-5 w-5" />
-            </div>
+            <img
+              src="/logo.jpeg"
+              alt="StarxLabs"
+              className="h-12 w-12 shrink-0 rounded-full object-cover ring-1 ring-sky-500/40"
+            />
             <div>
               <h1 className="text-lg font-semibold text-white">StarxLabs WebFlasher</h1>
               <p className="text-xs text-zinc-400">Admin Login</p>
@@ -692,9 +693,11 @@ export default function AdminPage() {
         {/* Top Bar */}
         <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400 ring-1 ring-indigo-500/30">
-              <Cpu className="h-5 w-5" />
-            </div>
+            <img
+              src="/logo.jpeg"
+              alt="StarxLabs"
+              className="h-11 w-11 shrink-0 rounded-full object-cover ring-1 ring-sky-500/40"
+            />
             <div>
               <h1 className="text-xl font-semibold text-white">StarxLabs WebFlasher — Admin</h1>
               <p className="text-xs text-zinc-400">

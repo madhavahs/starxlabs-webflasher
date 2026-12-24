@@ -4,6 +4,10 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "StarxLabs WebFlasher",
   description: "StarxLabs WebFlasher — Simple browser-based firmware flasher for ESP32 and Arduino Uno devices.",
+  icons: {
+    icon: "/logo.jpeg",
+    apple: "/logo.jpeg",
+  },
 };
 
 export default function RootLayout({
