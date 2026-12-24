@@ -219,28 +219,39 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
   const stepFlashNum = isLockedMode ? 2 : 3;
 
   return (
-    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-950/30 via-zinc-950 to-zinc-950 px-4 py-10">
-      <div className="mx-auto max-w-2xl">
+    <div className="flex min-h-screen w-full flex-col bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-sky-950/30 via-zinc-950 to-zinc-950 px-4 py-5 sm:px-8 sm:py-8">
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col">
         {/* Header */}
-        <header className="mb-8 flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <header className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800/80 pb-5 sm:mb-8">
+          <div className="flex items-center gap-3.5">
             <img
               src="/logo.jpeg"
               alt="StarxLabs"
-              className="h-12 w-12 shrink-0 rounded-full object-cover ring-1 ring-sky-500/40"
+              className="h-12 w-12 shrink-0 rounded-full object-cover ring-1 ring-sky-500/40 sm:h-14 sm:w-14"
             />
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-sky-400">
                 StarxLabs WebFlasher
               </p>
-              <h1 className="text-xl font-semibold tracking-tight text-white">
+              <h1 className="font-display text-xl font-semibold tracking-tight text-white sm:text-2xl">
                 {selectedFirmware ? selectedFirmware.name : "StarxLabs WebFlasher"}
               </h1>
-              <p className="text-sm text-zinc-400">
+              <p className="text-xs text-zinc-400 sm:text-sm">
                 {selectedFirmware?.description || "Connect your board via USB and upload firmware"}
               </p>
             </div>
           </div>
+          {selectedFirmware && (
+            <span
+              className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ${
+                activeBoardType === "esp32"
+                  ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                  : "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
+              }`}
+            >
+              {activeBoardType === "esp32" ? "ESP32" : "Arduino Uno"} • v{selectedFirmware.version}
+            </span>
+          )}
         </header>
 
         {/* Browser Compatibility Warning */}
@@ -258,7 +269,7 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
         )}
 
         {/* Main Card */}
-        <main className="space-y-6 rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-6 shadow-2xl backdrop-blur">
+        <main className="flex-1 space-y-6 rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-4 shadow-2xl backdrop-blur sm:p-7 lg:p-8">
           {loadingList ? (
             <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 text-sm text-zinc-400">
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -630,7 +641,7 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
           )}
         </main>
 
-        <footer className="mt-6 flex items-center justify-center gap-2 text-xs text-zinc-500">
+        <footer className="mt-8 flex items-center justify-center gap-2 border-t border-zinc-800/60 pt-5 text-xs text-zinc-500">
           <ShieldCheck className="h-3.5 w-3.5 text-zinc-400" />
           <span>StarxLabs WebFlasher • Direct USB browser flashing</span>
         </footer>

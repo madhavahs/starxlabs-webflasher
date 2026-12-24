@@ -8,25 +8,41 @@ export default function RootPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-950/30 via-zinc-950 to-zinc-950 px-4 py-10">
-      <div className="w-full max-w-md rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-8 text-center shadow-2xl backdrop-blur">
+    <div className="flex min-h-screen w-full flex-col justify-between bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-sky-950/30 via-zinc-950 to-zinc-950 px-4 py-6 sm:px-8 sm:py-10">
+      <header className="mx-auto flex w-full max-w-6xl items-center gap-3">
         <img
           src="/logo.jpeg"
           alt="StarxLabs"
-          className="mx-auto mb-4 h-20 w-20 rounded-full object-cover ring-1 ring-sky-500/40"
+          className="h-11 w-11 shrink-0 rounded-full object-cover ring-1 ring-sky-500/40"
         />
-        <p className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
+        <div>
+          <p className="font-display text-sm font-semibold tracking-wide text-white">StarxLabs</p>
+          <p className="text-xs text-sky-400">WebFlasher</p>
+        </div>
+      </header>
+
+      <main className="mx-auto my-8 w-full max-w-xl rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-6 text-center shadow-2xl backdrop-blur sm:p-10">
+        <img
+          src="/logo.jpeg"
+          alt="StarxLabs"
+          className="mx-auto mb-5 h-24 w-24 rounded-full object-cover ring-2 ring-sky-500/40 sm:h-28 sm:w-28"
+        />
+        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-400">
           StarxLabs WebFlasher
         </p>
-        <h1 className="mt-2 text-xl font-semibold text-white">Direct Link Required</h1>
-        <p className="mt-2 text-sm text-zinc-400">
-          Please open the direct firmware flashing link provided by your administrator.
+        <h1 className="font-display mt-2 text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+          Direct Link Required
+        </h1>
+        <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-zinc-400 sm:text-base">
+          Please open the direct firmware flashing link provided by your administrator to connect
+          and update your device.
         </p>
-        <div className="mt-6 flex items-center justify-center gap-2 text-xs text-zinc-500">
-          <ShieldCheck className="h-3.5 w-3.5 text-zinc-400" />
-          <span>Direct USB browser flashing</span>
-        </div>
-      </div>
+      </main>
+
+      <footer className="mx-auto flex w-full max-w-6xl items-center justify-center gap-2 text-xs text-zinc-500">
+        <ShieldCheck className="h-3.5 w-3.5 text-zinc-400" />
+        <span>StarxLabs WebFlasher • Direct USB browser flashing</span>
+      </footer>
     </div>
   );
 }

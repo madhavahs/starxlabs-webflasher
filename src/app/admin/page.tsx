@@ -626,8 +626,8 @@ export default function AdminPage() {
 
   if (!authenticated) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4">
-        <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 shadow-xl">
+      <div className="flex min-h-screen w-full flex-col justify-between bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-sky-950/30 via-zinc-950 to-zinc-950 px-4 py-6 sm:px-8">
+        <div className="mx-auto my-auto w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/75 p-6 shadow-2xl backdrop-blur sm:p-8">
           <div className="mb-6 flex items-center gap-3">
             <img
               src="/logo.jpeg"
@@ -688,8 +688,8 @@ export default function AdminPage() {
   }
 
   return (
-    <div className="min-h-screen bg-zinc-950 px-4 py-8">
-      <div className="mx-auto max-w-5xl">
+    <div className="min-h-screen w-full bg-zinc-950 px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
+      <div className="mx-auto w-full max-w-7xl">
         {/* Top Bar */}
         <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -901,7 +901,8 @@ export default function AdminPage() {
                   Loading admins...
                 </div>
               ) : (
-                <table className="w-full text-left text-sm">
+                <div className="overflow-x-auto">
+                <table className="w-full min-w-[520px] text-left text-sm">
                   <thead className="border-b border-zinc-800 bg-zinc-900/80 text-xs uppercase text-zinc-400">
                     <tr>
                       <th className="px-6 py-3">Username</th>
@@ -960,6 +961,7 @@ export default function AdminPage() {
                     })}
                   </tbody>
                 </table>
+                </div>
               )}
             </section>
 
@@ -994,8 +996,8 @@ export default function AdminPage() {
             </p>
           </div>
         ) : (
-          <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/50">
-            <table className="w-full text-left text-sm">
+          <div className="overflow-x-auto rounded-2xl border border-zinc-800 bg-zinc-900/50">
+            <table className="w-full min-w-[820px] text-left text-sm">
               <thead className="border-b border-zinc-800 bg-zinc-900/80 text-xs uppercase text-zinc-400">
                 <tr>
                   <th className="px-4 py-3">Firmware</th>
