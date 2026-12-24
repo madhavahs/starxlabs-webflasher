@@ -2,7 +2,12 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createSessionToken, verifyAdminPassword, verifySessionToken } from "../auth";
+import {
+  createSessionToken,
+  parseSessionToken,
+  verifyAdminPassword,
+  verifySessionToken,
+} from "../auth";
 import {
   createFirmware,
   deleteFirmware,
@@ -37,8 +42,12 @@ describe("auth & storage", () => {
     expect(verifyAdminPassword("wrong-password")).toBe(false);
 
     const now = 1_700_000_000_000;
-    const token = createSessionToken(now);
+    const token = createSessionToken({ id: "u1", username: "admin" }, now);
     expect(verifySessionToken(token, now + 1000)).toBe(true);
+    expect(parseSessionToken(token, now + 1000)).toMatchObject({
+      uid: "u1",
+      username: "admin",
+    });
     expect(verifySessionToken(token, now + 1000 * 60 * 60 * 25)).toBe(false);
     expect(verifySessionToken(`${token}tampered`, now)).toBe(false);
   });

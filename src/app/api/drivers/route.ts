@@ -1,6 +1,8 @@
 import fs from "fs/promises";
 import path from "path";
 import { NextResponse } from "next/server";
+import { proxyToAdminBackend } from "@/lib/backend-proxy";
+import { getAppRole } from "@/lib/runtime-config";
 import { getDataDir } from "@/lib/storage";
 import { USB_DRIVERS } from "@/lib/drivers";
 
@@ -18,6 +20,10 @@ async function findLocalDriverFile(candidates: string[]): Promise<string | null>
 }
 
 export async function GET() {
+  if (getAppRole() === "flasher") {
+    return proxyToAdminBackend("/api/drivers");
+  }
+
   const drivers = await Promise.all(
     USB_DRIVERS.filter((d) => d.requiresInstallOnWindows).map(async (d) => {
       const localFile = await findLocalDriverFile(d.localFileNames);

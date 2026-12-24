@@ -8,12 +8,16 @@ import {
   Cpu,
   Edit2,
   ExternalLink,
+  KeyRound,
   Loader2,
   Lock,
   LogOut,
   Plus,
+  Settings,
   Trash2,
   Upload,
+  UserPlus,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -24,6 +28,7 @@ import {
   FlashFreq,
   FlashMode,
   FlashSize,
+  PublicAdminUser,
 } from "@/lib/types";
 import { upload } from "@vercel/blob/client";
 import { detectFirmwareConfig } from "@/lib/firmware-detect";
@@ -37,9 +42,25 @@ function formatBytes(bytes: number): string {
 export default function AdminPage() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
+  const [currentUser, setCurrentUser] = useState<{ id: string; username: string } | null>(null);
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<"firmwares" | "settings">("firmwares");
+  const [admins, setAdmins] = useState<PublicAdminUser[]>([]);
+  const [loadingAdmins, setLoadingAdmins] = useState(false);
+  const [newAdminUsername, setNewAdminUsername] = useState("");
+  const [newAdminPassword, setNewAdminPassword] = useState("");
+  const [newAdminConfirm, setNewAdminConfirm] = useState("");
+  const [creatingAdmin, setCreatingAdmin] = useState(false);
+  const [adminMsg, setAdminMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [pwModalAdmin, setPwModalAdmin] = useState<PublicAdminUser | null>(null);
+  const [pwModalValue, setPwModalValue] = useState("");
+  const [pwModalConfirm, setPwModalConfirm] = useState("");
+  const [pwModalSaving, setPwModalSaving] = useState(false);
+  const [pwModalError, setPwModalError] = useState("");
 
   const [firmwares, setFirmwares] = useState<FirmwareProfile[]>([]);
   const [storageMode, setStorageMode] = useState<string>("filesystem");
@@ -97,13 +118,32 @@ export default function AdminPage() {
     }
   }
 
+  async function loadAdmins() {
+    setLoadingAdmins(true);
+    try {
+      const res = await fetch("/api/admin/admins", { cache: "no-store" });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        setCurrentUser(null);
+        return;
+      }
+      const data = await res.json();
+      setAdmins(Array.isArray(data.admins) ? data.admins : []);
+    } finally {
+      setLoadingAdmins(false);
+    }
+  }
+
   useEffect(() => {
     fetch("/api/auth/me", { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
-        setAuthenticated(Boolean(data.authenticated));
-        if (data.authenticated) {
-          loadFirmwares();
+        const isAuth = Boolean(data.authenticated);
+        setAuthenticated(isAuth);
+        if (isAuth) {
+          setCurrentUser(data.user ?? null);
+          void loadFirmwares();
+          void loadAdmins();
         }
       })
       .finally(() => setAuthChecked(true));
@@ -117,16 +157,18 @@ export default function AdminPage() {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ username, password }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        setAuthError(err.error || "Invalid password.");
+        setAuthError(err.error || "Invalid username or password.");
         return;
       }
+      const data = await res.json().catch(() => ({}));
       setAuthenticated(true);
+      setCurrentUser(data.user ?? null);
       setPassword("");
-      await loadFirmwares();
+      await Promise.all([loadFirmwares(), loadAdmins()]);
     } finally {
       setLoggingIn(false);
     }
@@ -135,7 +177,86 @@ export default function AdminPage() {
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
     setAuthenticated(false);
+    setCurrentUser(null);
     setFirmwares([]);
+    setAdmins([]);
+    setActiveTab("firmwares");
+  }
+
+  async function handleCreateAdmin(e: React.FormEvent) {
+    e.preventDefault();
+    setAdminMsg(null);
+    if (newAdminPassword !== newAdminConfirm) {
+      setAdminMsg({ type: "err", text: "Passwords do not match." });
+      return;
+    }
+    setCreatingAdmin(true);
+    try {
+      const res = await fetch("/api/admin/admins", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: newAdminUsername,
+          password: newAdminPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAdminMsg({ type: "err", text: data.error || "Failed to add admin." });
+        return;
+      }
+      setNewAdminUsername("");
+      setNewAdminPassword("");
+      setNewAdminConfirm("");
+      setAdminMsg({ type: "ok", text: `Admin "${data.admin?.username}" added successfully.` });
+      await loadAdmins();
+    } finally {
+      setCreatingAdmin(false);
+    }
+  }
+
+  async function handleUpdateAdminPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pwModalAdmin) return;
+    setPwModalError("");
+    if (pwModalValue !== pwModalConfirm) {
+      setPwModalError("Passwords do not match.");
+      return;
+    }
+    setPwModalSaving(true);
+    try {
+      const res = await fetch(`/api/admin/admins/${pwModalAdmin.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pwModalValue }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPwModalError(data.error || "Failed to update password.");
+        return;
+      }
+      setPwModalAdmin(null);
+      setPwModalValue("");
+      setPwModalConfirm("");
+      setAdminMsg({ type: "ok", text: `Password updated for "${pwModalAdmin.username}".` });
+    } finally {
+      setPwModalSaving(false);
+    }
+  }
+
+  async function handleDeleteAdmin(admin: PublicAdminUser) {
+    setAdminMsg(null);
+    if (!confirm(`Remove admin "${admin.username}"? Their active sessions will be revoked.`)) {
+      return;
+    }
+    const res = await fetch(`/api/admin/admins/${admin.id}`, { method: "DELETE" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setAdminMsg({ type: "err", text: data.error || "Failed to remove admin." });
+      return;
+    }
+    setAdminMsg({ type: "ok", text: `Admin "${admin.username}" removed.` });
+    await loadAdmins();
   }
 
   function toSlugPreview(raw: string): string {
@@ -366,11 +487,27 @@ export default function AdminPage() {
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                Admin Password
+                Username
+              </label>
+              <input
+                type="text"
+                required
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Enter admin username"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                Password
               </label>
               <input
                 type="password"
                 required
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter admin password"
@@ -411,15 +548,22 @@ export default function AdminPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500"
-            >
-              <Plus className="h-4 w-4" />
-              Add Firmware
-            </button>
+          <div className="flex items-center gap-2.5">
+            {currentUser && (
+              <span className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300">
+                Signed in as <strong className="text-white">{currentUser.username}</strong>
+              </span>
+            )}
+            {activeTab === "firmwares" && (
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500"
+              >
+                <Plus className="h-4 w-4" />
+                Add Firmware
+              </button>
+            )}
             <button
               type="button"
               onClick={handleLogout}
@@ -430,6 +574,47 @@ export default function AdminPage() {
             </button>
           </div>
         </header>
+
+        {/* Navigation Tabs */}
+        <div className="mb-6 flex items-center gap-2 border-b border-zinc-800 pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab("firmwares")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${
+              activeTab === "firmwares"
+                ? "bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/30"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+            }`}
+          >
+            <Cpu className="h-4 w-4" />
+            Firmwares
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("settings");
+              void loadAdmins();
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${
+              activeTab === "settings"
+                ? "bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/30"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+            }`}
+          >
+            <Settings className="h-4 w-4" />
+            Settings &amp; Admins
+          </button>
+        </div>
+
+        {/* External User Flasher Host Notice */}
+        {!(process.env.NEXT_PUBLIC_FLASHER_BASE_URL || "").trim() && (
+          <div className="mb-6 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+            <strong className="font-semibold text-amber-300">External Flasher Host Not Set:</strong>{" "}
+            Set <code>NEXT_PUBLIC_FLASHER_BASE_URL</code> to your separate user flasher hosting URL
+            (e.g. <code>https://starxlabs-flash.vercel.app</code>) so generated links do not use the
+            admin domain.
+          </div>
+        )}
 
         {/* Ephemeral Storage Warning Banner */}
         {storageMode === "ephemeral-tmp" && (
@@ -442,7 +627,7 @@ export default function AdminPage() {
         )}
 
         {/* Newly Created Share Link Banner */}
-        {createdShareId && (
+        {activeTab === "firmwares" && createdShareId && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm">
             <div>
               <p className="font-medium text-emerald-300">Firmware ready! Share this direct user link:</p>
@@ -487,8 +672,157 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* Firmware List */}
-        {loading ? (
+        {activeTab === "settings" ? (
+          <div className="space-y-6">
+            {adminMsg && (
+              <div
+                className={`rounded-xl border px-4 py-3 text-xs ${
+                  adminMsg.type === "ok"
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                    : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+                }`}
+              >
+                {adminMsg.text}
+              </div>
+            )}
+
+            {/* Add New Admin */}
+            <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6">
+              <div className="mb-4 flex items-center gap-2">
+                <UserPlus className="h-4 w-4 text-indigo-400" />
+                <h2 className="text-sm font-semibold text-white">Add New Admin</h2>
+              </div>
+              <form onSubmit={handleCreateAdmin} className="grid gap-3 sm:grid-cols-4">
+                <input
+                  required
+                  value={newAdminUsername}
+                  onChange={(e) => setNewAdminUsername(e.target.value)}
+                  placeholder="Username (e.g. alex)"
+                  className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+                />
+                <input
+                  required
+                  type="password"
+                  value={newAdminPassword}
+                  onChange={(e) => setNewAdminPassword(e.target.value)}
+                  placeholder="Password (min 6 chars)"
+                  className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+                />
+                <input
+                  required
+                  type="password"
+                  value={newAdminConfirm}
+                  onChange={(e) => setNewAdminConfirm(e.target.value)}
+                  placeholder="Confirm password"
+                  className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+                />
+                <button
+                  type="submit"
+                  disabled={creatingAdmin}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {creatingAdmin ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Plus className="h-4 w-4" />
+                  )}
+                  Add Admin
+                </button>
+              </form>
+            </section>
+
+            {/* Admin Users List */}
+            <section className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/50">
+              <div className="flex items-center gap-2 border-b border-zinc-800 px-6 py-4">
+                <Users className="h-4 w-4 text-indigo-400" />
+                <h2 className="text-sm font-semibold text-white">Admin Accounts</h2>
+              </div>
+              {loadingAdmins ? (
+                <div className="flex items-center gap-2 p-6 text-sm text-zinc-400">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Loading admins...
+                </div>
+              ) : (
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-zinc-800 bg-zinc-900/80 text-xs uppercase text-zinc-400">
+                    <tr>
+                      <th className="px-6 py-3">Username</th>
+                      <th className="px-6 py-3">Created</th>
+                      <th className="px-6 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {admins.map((admin) => {
+                      const isSelf = currentUser?.id === admin.id;
+                      return (
+                        <tr key={admin.id} className="hover:bg-zinc-900/60">
+                          <td className="px-6 py-3.5 font-medium text-white">
+                            {admin.username}
+                            {isSelf && (
+                              <span className="ml-2 rounded-full bg-indigo-500/20 px-2 py-0.5 text-[11px] text-indigo-300">
+                                You
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-6 py-3.5 text-xs text-zinc-400">
+                            {new Date(admin.createdAt).toLocaleDateString()}
+                          </td>
+                          <td className="px-6 py-3.5 text-right">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPwModalAdmin(admin);
+                                  setPwModalValue("");
+                                  setPwModalConfirm("");
+                                  setPwModalError("");
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-700 hover:text-white"
+                              >
+                                <KeyRound className="h-3 w-3" />
+                                Password
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSelf || admins.length <= 1}
+                                onClick={() => void handleDeleteAdmin(admin)}
+                                className="rounded-lg border border-zinc-800 p-1.5 text-rose-400 hover:border-rose-500/40 hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-40"
+                                title={
+                                  isSelf
+                                    ? "Cannot delete your own active account"
+                                    : "Remove admin"
+                                }
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </section>
+
+            {/* Deployment Info */}
+            <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6 text-xs text-zinc-400">
+              <h2 className="mb-3 text-sm font-semibold text-white">Hosting Configuration</h2>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <span className="text-zinc-500">Storage Backend:</span>{" "}
+                  <code className="text-zinc-200">{storageMode}</code>
+                </div>
+                <div>
+                  <span className="text-zinc-500">User Flasher Base URL:</span>{" "}
+                  <code className="text-zinc-200">
+                    {(process.env.NEXT_PUBLIC_FLASHER_BASE_URL || "").trim() || "(not configured)"}
+                  </code>
+                </div>
+              </div>
+            </section>
+          </div>
+        ) : loading ? (
           <div className="flex items-center gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-8 text-sm text-zinc-400">
             <Loader2 className="h-4 w-4 animate-spin" />
             Loading firmwares...
@@ -633,6 +967,62 @@ export default function AdminPage() {
           </div>
         )}
       </div>
+
+      {/* Change Admin Password Modal */}
+      {pwModalAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-white">
+                Change Password — {pwModalAdmin.username}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPwModalAdmin(null)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleUpdateAdminPassword} className="space-y-3">
+              <input
+                required
+                type="password"
+                value={pwModalValue}
+                onChange={(e) => setPwModalValue(e.target.value)}
+                placeholder="New password (min 6 chars)"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+              />
+              <input
+                required
+                type="password"
+                value={pwModalConfirm}
+                onChange={(e) => setPwModalConfirm(e.target.value)}
+                placeholder="Confirm new password"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+              />
+              {pwModalError && <p className="text-xs text-rose-400">{pwModalError}</p>}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPwModalAdmin(null)}
+                  className="rounded-xl border border-zinc-800 px-3.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pwModalSaving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {pwModalSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Update Password
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Create / Edit Modal */}
       {modalOpen && (

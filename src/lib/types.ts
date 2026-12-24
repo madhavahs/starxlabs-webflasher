@@ -72,3 +72,18 @@ export const DEFAULT_UNO_CONFIG: UnoConfig = {
   baudRate: 115200,
   verifyAfterFlash: true,
 };
+
+export interface AdminUser {
+  id: string;
+  username: string;
+  passwordHash: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicAdminUser {
+  id: string;
+  username: string;
+  createdAt: string;
+  updatedAt: string;
+}

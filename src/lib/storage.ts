@@ -55,7 +55,7 @@ function isBlobAccessError(err: unknown): boolean {
   );
 }
 
-async function withBlobAccess<T>(fn: (access: BlobAccessMode) => Promise<T>): Promise<T> {
+export async function withBlobAccess<T>(fn: (access: BlobAccessMode) => Promise<T>): Promise<T> {
   const initial = getBlobAccessMode();
   try {
     const res = await fn(initial);
@@ -97,7 +97,7 @@ async function ensureDirs(): Promise<void> {
   await fs.mkdir(getUploadsDir(), { recursive: true });
 }
 
-function isNotFoundBlobError(err: unknown): boolean {
+export function isNotFoundBlobError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const e = err as { name?: string; message?: string };
   return e.name === "BlobNotFoundError" || Boolean(e.message && /not found/i.test(e.message));

@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { proxyToAdminBackend } from "@/lib/backend-proxy";
+import { getAppRole } from "@/lib/runtime-config";
 import { getFirmwareByIdOrSlug, readFirmwareBytes, readFirmwareStream } from "@/lib/storage";
 import { FlashPayloadResponse } from "@/lib/types";
 
@@ -8,6 +10,13 @@ interface RouteContext {
 
 export async function GET(req: NextRequest, context: RouteContext) {
   const { id } = await context.params;
+  if (getAppRole() === "flasher") {
+    return proxyToAdminBackend(
+      `/api/firmwares/${encodeURIComponent(id)}/payload`,
+      req.nextUrl.search
+    );
+  }
+
   const profile = await getFirmwareByIdOrSlug(decodeURIComponent(id));
   if (!profile || !profile.enabled) {
     return NextResponse.json({ error: "Firmware not found." }, { status: 404 });

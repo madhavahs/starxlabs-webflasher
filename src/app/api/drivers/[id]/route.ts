@@ -1,7 +1,9 @@
 import fs from "fs/promises";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
+import { proxyToAdminBackend } from "@/lib/backend-proxy";
 import { findDriverById } from "@/lib/drivers";
+import { getAppRole } from "@/lib/runtime-config";
 import { getDataDir } from "@/lib/storage";
 
 interface RouteContext {
@@ -10,6 +12,10 @@ interface RouteContext {
 
 export async function GET(_req: NextRequest, context: RouteContext) {
   const { id } = await context.params;
+  if (getAppRole() === "flasher") {
+    return proxyToAdminBackend(`/api/drivers/${encodeURIComponent(id)}`);
+  }
+
   const driver = findDriverById(id);
   if (!driver) {
     return NextResponse.json({ error: "Unknown driver." }, { status: 404 });
