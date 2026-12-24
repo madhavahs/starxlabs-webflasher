@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { proxyToAdminBackend } from "@/lib/backend-proxy";
 import { getAppRole } from "@/lib/runtime-config";
-import { getFirmwareByIdOrSlug, readFirmwareBytes, readFirmwareStream } from "@/lib/storage";
+import {
+  getFirmwareByIdOrSlug,
+  getFirmwareVariant,
+  readFirmwareBytes,
+  readFirmwareStream,
+} from "@/lib/storage";
 import { FlashPayloadResponse } from "@/lib/types";
 
 interface RouteContext {
@@ -22,39 +27,51 @@ export async function GET(req: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: "Firmware not found." }, { status: 404 });
   }
 
+  const variantId = req.nextUrl.searchParams.get("variant");
+  const variant = variantId ? getFirmwareVariant(profile, variantId) : null;
+  if (variantId && !variant) {
+    return NextResponse.json({ error: "Selected firmware file not found." }, { status: 404 });
+  }
+
+  const boardType = variant?.boardType ?? profile.boardType;
+  const fileFormat = variant?.fileFormat ?? profile.fileFormat;
+  const fileSize = variant?.fileSize ?? profile.fileSize;
+  const espConfig = variant ? variant.espConfig : profile.espConfig;
+  const unoConfig = variant ? variant.unoConfig : profile.unoConfig;
+
   const wantsRaw =
     req.nextUrl.searchParams.get("raw") === "1" ||
     req.headers.get("accept")?.includes("application/octet-stream");
 
   try {
     if (wantsRaw) {
-      const stream = await readFirmwareStream(profile);
+      const stream = await readFirmwareStream(profile, variant);
       const headers: Record<string, string> = {
         "Content-Type": "application/octet-stream",
-        "Content-Length": String(profile.fileSize),
+        "Content-Length": String(fileSize),
         "X-Firmware-Id": profile.id,
-        "X-Board-Type": profile.boardType,
-        "X-File-Format": profile.fileFormat,
+        "X-Board-Type": boardType,
+        "X-File-Format": fileFormat,
         "Cache-Control": "no-store, no-cache, must-revalidate, private",
         "X-Content-Type-Options": "nosniff",
       };
-      if (profile.espConfig) {
-        headers["X-Esp-Config"] = JSON.stringify(profile.espConfig);
+      if (espConfig) {
+        headers["X-Esp-Config"] = JSON.stringify(espConfig);
       }
-      if (profile.unoConfig) {
-        headers["X-Uno-Config"] = JSON.stringify(profile.unoConfig);
+      if (unoConfig) {
+        headers["X-Uno-Config"] = JSON.stringify(unoConfig);
       }
       return new NextResponse(stream, { status: 200, headers });
     }
 
-    const bytes = await readFirmwareBytes(profile);
+    const bytes = await readFirmwareBytes(profile, variant);
     const payload: FlashPayloadResponse = {
       id: profile.id,
-      boardType: profile.boardType,
-      fileFormat: profile.fileFormat,
+      boardType,
+      fileFormat,
       dataBase64: bytes.toString("base64"),
-      espConfig: profile.espConfig,
-      unoConfig: profile.unoConfig,
+      espConfig,
+      unoConfig,
     };
 
     return NextResponse.json(payload, {

@@ -9,6 +9,7 @@ import {
   Edit2,
   ExternalLink,
   KeyRound,
+  Layers,
   Loader2,
   Lock,
   LogOut,
@@ -61,6 +62,17 @@ export default function AdminPage() {
   const [pwModalConfirm, setPwModalConfirm] = useState("");
   const [pwModalSaving, setPwModalSaving] = useState(false);
   const [pwModalError, setPwModalError] = useState("");
+
+  // Multi-file variant modal state
+  const [variantsModalFw, setVariantsModalFw] = useState<FirmwareProfile | null>(null);
+  const [variantLabel, setVariantLabel] = useState("");
+  const [variantBoardType, setVariantBoardType] = useState<BoardType>("esp32");
+  const [variantFile, setVariantFile] = useState<File | null>(null);
+  const [variantDetectedSummary, setVariantDetectedSummary] = useState("");
+  const [variantEspConfig, setVariantEspConfig] = useState(DEFAULT_ESP_CONFIG);
+  const [variantUnoConfig, setVariantUnoConfig] = useState(DEFAULT_UNO_CONFIG);
+  const [variantSaving, setVariantSaving] = useState(false);
+  const [variantError, setVariantError] = useState("");
 
   const [firmwares, setFirmwares] = useState<FirmwareProfile[]>([]);
   const [storageMode, setStorageMode] = useState<string>("filesystem");
@@ -257,6 +269,149 @@ export default function AdminPage() {
     }
     setAdminMsg({ type: "ok", text: `Admin "${admin.username}" removed.` });
     await loadAdmins();
+  }
+
+  function openVariantsModal(fw: FirmwareProfile) {
+    setVariantsModalFw(fw);
+    setVariantLabel("");
+    setVariantBoardType(fw.boardType);
+    setVariantFile(null);
+    setVariantDetectedSummary("");
+    setVariantEspConfig(DEFAULT_ESP_CONFIG);
+    setVariantUnoConfig(DEFAULT_UNO_CONFIG);
+    setVariantError("");
+  }
+
+  async function handleVariantFileSelect(chosen: File | null) {
+    setVariantFile(chosen);
+    setVariantDetectedSummary("");
+    if (!chosen) return;
+
+    const headerSlice = await chosen.slice(0, Math.min(chosen.size, 0x1020)).arrayBuffer();
+    const bytes = new Uint8Array(headerSlice);
+    const probeBytes =
+      chosen.size > bytes.length
+        ? (() => {
+            const full = new Uint8Array(chosen.size);
+            full.set(bytes, 0);
+            return full;
+          })()
+        : bytes;
+
+    const detected = detectFirmwareConfig(chosen.name, probeBytes);
+    setVariantBoardType(detected.boardType);
+    setVariantDetectedSummary(detected.summary);
+    if (!variantLabel.trim()) {
+      setVariantLabel(chosen.name.replace(/\.(bin|hex)$/i, ""));
+    }
+    if (detected.espConfig) setVariantEspConfig(detected.espConfig);
+    if (detected.unoConfig) setVariantUnoConfig(detected.unoConfig);
+  }
+
+  async function handleAddVariant(e: React.FormEvent) {
+    e.preventDefault();
+    if (!variantsModalFw) return;
+    setVariantError("");
+    if (!variantLabel.trim()) {
+      setVariantError("Please enter a display name for this file.");
+      return;
+    }
+    if (!variantFile) {
+      setVariantError("Please choose a .bin or .hex file to upload.");
+      return;
+    }
+
+    setVariantSaving(true);
+    try {
+      const fd = new FormData();
+      fd.append("label", variantLabel.trim());
+      fd.append("boardType", variantBoardType);
+
+      if (storageMode === "vercel-blob" && variantFile.size > 4 * 1024 * 1024) {
+        const ext = variantFile.name.toLowerCase().endsWith(".hex") ? ".hex" : ".bin";
+        const blobId = crypto.randomUUID();
+        const pathname = `webflasher/uploads/${blobId}${ext}`;
+        const uploaded = await upload(pathname, variantFile, {
+          access: blobAccess,
+          handleUploadUrl: "/api/admin/blob-upload",
+          multipart: variantFile.size > 8 * 1024 * 1024,
+        });
+        fd.append("blobPathname", uploaded.pathname);
+        fd.append("fileName", variantFile.name);
+      } else {
+        fd.append("file", variantFile);
+      }
+
+      if (variantBoardType === "esp32") {
+        fd.append("espBaudRate", String(variantEspConfig.baudRate));
+        fd.append("espFlashOffset", variantEspConfig.flashOffset);
+        fd.append("espFlashMode", variantEspConfig.flashMode);
+        fd.append("espFlashFreq", variantEspConfig.flashFreq);
+        fd.append("espFlashSize", variantEspConfig.flashSize);
+        fd.append("espEraseAll", String(variantEspConfig.eraseAll));
+      } else {
+        fd.append("unoBaudRate", String(variantUnoConfig.baudRate));
+        fd.append("unoVerifyAfterFlash", String(variantUnoConfig.verifyAfterFlash));
+      }
+
+      const res = await fetch(`/api/admin/firmwares/${variantsModalFw.id}/variants`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setVariantError(data.error || "Failed to add file.");
+        return;
+      }
+      setVariantsModalFw(data.firmware);
+      setVariantLabel("");
+      setVariantFile(null);
+      setVariantDetectedSummary("");
+      await loadFirmwares();
+    } catch (err: unknown) {
+      setVariantError(err instanceof Error ? err.message : "Failed to add file.");
+    } finally {
+      setVariantSaving(false);
+    }
+  }
+
+  async function handleRenameVariant(variantId: string, currentLabel: string) {
+    if (!variantsModalFw) return;
+    const nextLabel = prompt("Enter a new display name for this file:", currentLabel);
+    if (!nextLabel || !nextLabel.trim() || nextLabel.trim() === currentLabel) return;
+    setVariantError("");
+    const res = await fetch(
+      `/api/admin/firmwares/${variantsModalFw.id}/variants/${variantId}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: nextLabel.trim() }),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setVariantError(data.error || "Failed to rename file.");
+      return;
+    }
+    setVariantsModalFw(data.firmware);
+    await loadFirmwares();
+  }
+
+  async function handleDeleteVariant(variantId: string, label: string) {
+    if (!variantsModalFw) return;
+    if (!confirm(`Remove file "${label}" from "${variantsModalFw.name}"?`)) return;
+    setVariantError("");
+    const res = await fetch(
+      `/api/admin/firmwares/${variantsModalFw.id}/variants/${variantId}`,
+      { method: "DELETE" }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setVariantError(data.error || "Failed to remove file.");
+      return;
+    }
+    setVariantsModalFw(data.firmware);
+    await loadFirmwares();
   }
 
   function toSlugPreview(raw: string): string {
@@ -876,8 +1031,15 @@ export default function AdminPage() {
                     </td>
                     <td className="px-4 py-3.5 text-xs text-zinc-300">
                       <div className="font-mono">{fw.fileName}</div>
-                      <div className="text-zinc-500">
-                        .{fw.fileFormat} • {formatBytes(fw.fileSize)}
+                      <div className="flex flex-wrap items-center gap-1.5 text-zinc-500">
+                        <span>
+                          .{fw.fileFormat} • {formatBytes(fw.fileSize)}
+                        </span>
+                        {fw.variants && fw.variants.length > 1 && (
+                          <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+                            {fw.variants.length} files
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-3.5 text-xs text-zinc-400">
@@ -944,6 +1106,15 @@ export default function AdminPage() {
                       <div className="inline-flex items-center gap-2">
                         <button
                           type="button"
+                          onClick={() => openVariantsModal(fw)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-2 py-1.5 text-xs text-indigo-300 hover:border-indigo-500/50 hover:bg-indigo-500/10"
+                          title="Manage multiple .bin / .hex files for this link"
+                        >
+                          <Layers className="h-3.5 w-3.5" />
+                          Files{fw.variants && fw.variants.length > 1 ? ` (${fw.variants.length})` : ""}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openEditModal(fw)}
                           className="rounded-lg border border-zinc-800 p-1.5 text-zinc-300 hover:border-zinc-700 hover:text-white"
                           title="Edit"
@@ -967,6 +1138,184 @@ export default function AdminPage() {
           </div>
         )}
       </div>
+
+      {/* Manage Multiple Firmware Files Modal */}
+      {variantsModalFw && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-semibold text-white">
+                  Manage Files — {variantsModalFw.name}
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Add 2 or more .bin / .hex files under this single share link. Users will get a
+                  popup to pick which code to upload.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVariantsModalFw(null)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Existing Files */}
+            <div className="mb-5 space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                Files in this Link
+              </p>
+              {(variantsModalFw.variants && variantsModalFw.variants.length > 0
+                ? variantsModalFw.variants
+                : [
+                    {
+                      id: `${variantsModalFw.id}-primary`,
+                      label:
+                        variantsModalFw.fileName.replace(/\.(bin|hex)$/i, "") || "Primary Firmware",
+                      boardType: variantsModalFw.boardType,
+                      fileName: variantsModalFw.fileName,
+                      fileFormat: variantsModalFw.fileFormat,
+                      fileSize: variantsModalFw.fileSize,
+                      storedFileName: variantsModalFw.storedFileName,
+                    },
+                  ]
+              ).map((v, idx) => {
+                const isMulti = Boolean(
+                  variantsModalFw.variants && variantsModalFw.variants.length > 1
+                );
+                return (
+                  <div
+                    key={v.id}
+                    className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 px-3.5 py-2.5 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300">
+                          #{idx + 1}
+                        </span>
+                        <span className="text-sm font-medium text-white">{v.label}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            v.boardType === "esp32"
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : "bg-sky-500/15 text-sky-300"
+                          }`}
+                        >
+                          {v.boardType === "esp32" ? "ESP32" : "Arduino Uno"}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 font-mono text-zinc-500">
+                        {v.fileName} • {formatBytes(v.fileSize)}
+                      </div>
+                    </div>
+                    {variantsModalFw.variants && variantsModalFw.variants.length > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleRenameVariant(v.id, v.label)}
+                          className="rounded-lg border border-zinc-800 p-1.5 text-zinc-300 hover:border-zinc-700 hover:text-white"
+                          title="Rename display name"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!isMulti}
+                          onClick={() => void handleDeleteVariant(v.id, v.label)}
+                          className="rounded-lg border border-zinc-800 p-1.5 text-rose-400 hover:border-rose-500/40 hover:bg-rose-500/10 disabled:opacity-40"
+                          title="Remove file"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Add Another File Form */}
+            <form
+              onSubmit={handleAddVariant}
+              className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4"
+            >
+              <p className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
+                Add Another .bin / .hex File
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-400">
+                    Display Name (shown to users)
+                  </label>
+                  <input
+                    required
+                    value={variantLabel}
+                    onChange={(e) => setVariantLabel(e.target.value)}
+                    placeholder="e.g. Code 2 — Calibration"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-400">Target Board</label>
+                  <select
+                    value={variantBoardType}
+                    onChange={(e) => setVariantBoardType(e.target.value as BoardType)}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
+                  >
+                    <option value="esp32">ESP32 (.bin)</option>
+                    <option value="arduino-uno">Arduino Uno (.bin / .hex)</option>
+                  </select>
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-700 bg-zinc-900/70 px-4 py-3 text-sm text-zinc-300 hover:border-indigo-500">
+                <Upload className="h-4 w-4 text-indigo-400" />
+                <span>{variantFile ? variantFile.name : "Choose .bin or .hex file"}</span>
+                <input
+                  type="file"
+                  accept=".bin,.hex"
+                  onChange={(e) => {
+                    void handleVariantFileSelect(e.target.files?.[0] ?? null);
+                  }}
+                  className="hidden"
+                />
+              </label>
+
+              {variantDetectedSummary && (
+                <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
+                  Auto-detected: {variantDetectedSummary}
+                </p>
+              )}
+
+              {variantError && <p className="text-xs text-rose-400">{variantError}</p>}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setVariantsModalFw(null)}
+                  className="rounded-xl border border-zinc-800 px-4 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={variantSaving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {variantSaving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  Upload &amp; Add File
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Change Admin Password Modal */}
       {pwModalAdmin && (

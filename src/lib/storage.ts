@@ -11,6 +11,7 @@ import {
   DEFAULT_UNO_CONFIG,
   EspConfig,
   FirmwareProfile,
+  FirmwareVariant,
   PublicFirmwareProfile,
   UnoConfig,
 } from "./types";
@@ -196,8 +197,30 @@ export function toPublicProfile(p: FirmwareProfile): PublicFirmwareProfile {
     boardType: p.boardType,
     fileFormat: p.fileFormat,
     fileSize: p.fileSize,
+    ...(p.variants && p.variants.length > 0
+      ? {
+          variants: p.variants.map((v) => ({
+            id: v.id,
+            label: v.label,
+            boardType: v.boardType,
+            fileFormat: v.fileFormat,
+            fileSize: v.fileSize,
+          })),
+        }
+      : {}),
     updatedAt: p.updatedAt,
   };
+}
+
+/** Find a specific variant inside a firmware profile (or null if not found). */
+export function getFirmwareVariant(
+  profile: FirmwareProfile,
+  variantId?: string | null
+): FirmwareVariant | null {
+  if (!variantId || !profile.variants || profile.variants.length === 0) {
+    return null;
+  }
+  return profile.variants.find((v) => v.id === variantId) ?? null;
 }
 
 /** Validate uploaded firmware filename extension against the target board. */
@@ -445,21 +468,231 @@ export async function deleteFirmware(id: string): Promise<boolean> {
   const remaining = all.filter((item) => item.id !== id);
   await writeFirmwares(remaining);
 
+  const filesToDelete = new Set<string>([target.storedFileName]);
+  if (target.variants) {
+    for (const v of target.variants) {
+      filesToDelete.add(v.storedFileName);
+    }
+  }
+
   if (getStorageMode() === "vercel-blob") {
-    await del(`${BLOB_UPLOADS_PREFIX}${target.storedFileName}`).catch(() => {});
+    await Promise.all(
+      Array.from(filesToDelete).map((name) =>
+        del(`${BLOB_UPLOADS_PREFIX}${name}`).catch(() => {})
+      )
+    );
   } else {
-    await fs.rm(path.join(getUploadsDir(), target.storedFileName), { force: true });
+    await Promise.all(
+      Array.from(filesToDelete).map((name) =>
+        fs.rm(path.join(getUploadsDir(), name), { force: true })
+      )
+    );
   }
   return true;
 }
 
+export interface AddVariantInput {
+  label: string;
+  boardType: BoardType;
+  fileName: string;
+  fileBuffer?: Buffer;
+  blobPathname?: string;
+  espConfig?: Partial<EspConfig>;
+  unoConfig?: Partial<UnoConfig>;
+}
+
+/** Add an additional firmware file (variant) to an existing firmware profile. */
+export async function addFirmwareVariant(
+  firmwareId: string,
+  input: AddVariantInput
+): Promise<FirmwareProfile | null> {
+  const label = input.label.trim();
+  if (!label) {
+    throw new Error("Variant name / label is required.");
+  }
+
+  const all = await listFirmwares();
+  const idx = all.findIndex((item) => item.id === firmwareId);
+  if (idx === -1) return null;
+
+  const existing = all[idx];
+  const mode = getStorageMode();
+  let variantId: string = crypto.randomUUID();
+  let storedFileName: string;
+  let fileFormat: "bin" | "hex";
+  let fileSize: number;
+
+  if (input.blobPathname) {
+    if (mode !== "vercel-blob") {
+      throw new Error("Direct blob upload is only supported when Vercel Blob is enabled.");
+    }
+    storedFileName = validateBlobUploadPathname(input.blobPathname);
+    const meta = await head(input.blobPathname);
+    fileSize = meta.size;
+    fileFormat = validateFirmwareFile(input.boardType, input.fileName, fileSize);
+    const parsedId = path.basename(storedFileName, path.extname(storedFileName));
+    if (parsedId) variantId = parsedId;
+  } else if (input.fileBuffer) {
+    fileSize = input.fileBuffer.length;
+    fileFormat = validateFirmwareFile(input.boardType, input.fileName, fileSize);
+    storedFileName = `${variantId}.${fileFormat}`;
+
+    if (mode === "vercel-blob") {
+      const buffer = input.fileBuffer;
+      await withBlobAccess((access) =>
+        put(`${BLOB_UPLOADS_PREFIX}${storedFileName}`, buffer, {
+          access,
+          allowOverwrite: true,
+          addRandomSuffix: false,
+          contentType: "application/octet-stream",
+        })
+      );
+    } else {
+      await ensureDirs();
+      await fs.writeFile(path.join(getUploadsDir(), storedFileName), input.fileBuffer);
+    }
+  } else {
+    throw new Error("Firmware file is required.");
+  }
+
+  const newVariant: FirmwareVariant = {
+    id: variantId,
+    label,
+    boardType: input.boardType,
+    fileName: path.basename(input.fileName),
+    fileFormat,
+    fileSize,
+    storedFileName,
+    ...(input.boardType === "esp32"
+      ? { espConfig: { ...DEFAULT_ESP_CONFIG, ...input.espConfig } }
+      : { unoConfig: { ...DEFAULT_UNO_CONFIG, ...input.unoConfig } }),
+  };
+
+  // Promote original single file into variants[0] when adding the first extra file
+  const currentVariants: FirmwareVariant[] =
+    existing.variants && existing.variants.length > 0
+      ? [...existing.variants]
+      : [
+          {
+            id: `${existing.id}-primary`,
+            label: existing.fileName.replace(/\.(bin|hex)$/i, "") || "Primary Firmware",
+            boardType: existing.boardType,
+            fileName: existing.fileName,
+            fileFormat: existing.fileFormat,
+            fileSize: existing.fileSize,
+            storedFileName: existing.storedFileName,
+            ...(existing.espConfig ? { espConfig: existing.espConfig } : {}),
+            ...(existing.unoConfig ? { unoConfig: existing.unoConfig } : {}),
+          },
+        ];
+
+  currentVariants.push(newVariant);
+
+  const updated: FirmwareProfile = {
+    ...existing,
+    variants: currentVariants,
+    updatedAt: new Date().toISOString(),
+  };
+
+  all[idx] = updated;
+  await writeFirmwares(all);
+  return updated;
+}
+
+/** Rename a variant inside a firmware profile. */
+export async function renameFirmwareVariant(
+  firmwareId: string,
+  variantId: string,
+  label: string
+): Promise<FirmwareProfile | null> {
+  const cleanLabel = label.trim();
+  if (!cleanLabel) {
+    throw new Error("Variant name / label is required.");
+  }
+
+  const all = await listFirmwares();
+  const idx = all.findIndex((item) => item.id === firmwareId);
+  if (idx === -1) return null;
+
+  const existing = all[idx];
+  if (!existing.variants || existing.variants.length === 0) return null;
+
+  const vIdx = existing.variants.findIndex((v) => v.id === variantId);
+  if (vIdx === -1) return null;
+
+  const nextVariants = [...existing.variants];
+  nextVariants[vIdx] = { ...nextVariants[vIdx], label: cleanLabel };
+
+  const updated: FirmwareProfile = {
+    ...existing,
+    variants: nextVariants,
+    updatedAt: new Date().toISOString(),
+  };
+
+  all[idx] = updated;
+  await writeFirmwares(all);
+  return updated;
+}
+
+/** Delete a variant from a firmware profile (cannot remove the last remaining file). */
+export async function deleteFirmwareVariant(
+  firmwareId: string,
+  variantId: string
+): Promise<FirmwareProfile | null> {
+  const all = await listFirmwares();
+  const idx = all.findIndex((item) => item.id === firmwareId);
+  if (idx === -1) return null;
+
+  const existing = all[idx];
+  if (!existing.variants || existing.variants.length === 0) {
+    throw new Error("Cannot delete the only firmware file.");
+  }
+  const target = existing.variants.find((v) => v.id === variantId);
+  if (!target) return null;
+
+  if (existing.variants.length <= 1) {
+    throw new Error("Cannot delete the last remaining firmware file.");
+  }
+
+  const nextVariants = existing.variants.filter((v) => v.id !== variantId);
+  const first = nextVariants[0];
+
+  const updated: FirmwareProfile = {
+    ...existing,
+    boardType: first.boardType,
+    fileName: first.fileName,
+    fileFormat: first.fileFormat,
+    fileSize: first.fileSize,
+    storedFileName: first.storedFileName,
+    espConfig: first.espConfig,
+    unoConfig: first.unoConfig,
+    variants: nextVariants,
+    updatedAt: new Date().toISOString(),
+  };
+
+  all[idx] = updated;
+  await writeFirmwares(all);
+
+  // Only delete the underlying file if nothing else references it
+  if (target.storedFileName !== first.storedFileName) {
+    if (getStorageMode() === "vercel-blob") {
+      await del(`${BLOB_UPLOADS_PREFIX}${target.storedFileName}`).catch(() => {});
+    } else {
+      await fs.rm(path.join(getUploadsDir(), target.storedFileName), { force: true });
+    }
+  }
+  return updated;
+}
+
 /** Stream the raw bytes of a stored firmware file without buffering the whole file in JSON. */
 export async function readFirmwareStream(
-  profile: FirmwareProfile
+  profile: FirmwareProfile,
+  variant?: FirmwareVariant | null
 ): Promise<ReadableStream<Uint8Array>> {
+  const storedName = variant?.storedFileName ?? profile.storedFileName;
   if (getStorageMode() === "vercel-blob") {
     const result = await withBlobAccess((access) =>
-      get(`${BLOB_UPLOADS_PREFIX}${profile.storedFileName}`, { access, useCache: false })
+      get(`${BLOB_UPLOADS_PREFIX}${storedName}`, { access, useCache: false })
     );
     if (!result || result.statusCode !== 200 || !result.stream) {
       throw new Error("Firmware blob not found.");
@@ -467,18 +700,22 @@ export async function readFirmwareStream(
     return result.stream;
   }
 
-  const filePath = path.join(getUploadsDir(), profile.storedFileName);
+  const filePath = path.join(getUploadsDir(), storedName);
   await fs.access(filePath);
   return Readable.toWeb(fsSync.createReadStream(filePath)) as ReadableStream<Uint8Array>;
 }
 
 /** Read the raw bytes of a stored firmware file. */
-export async function readFirmwareBytes(profile: FirmwareProfile): Promise<Buffer> {
+export async function readFirmwareBytes(
+  profile: FirmwareProfile,
+  variant?: FirmwareVariant | null
+): Promise<Buffer> {
+  const storedName = variant?.storedFileName ?? profile.storedFileName;
   if (getStorageMode() === "vercel-blob") {
-    const stream = await readFirmwareStream(profile);
+    const stream = await readFirmwareStream(profile, variant);
     return Buffer.from(await new Response(stream).arrayBuffer());
   }
 
-  const filePath = path.join(getUploadsDir(), profile.storedFileName);
+  const filePath = path.join(getUploadsDir(), storedName);
   return fs.readFile(filePath);
 }

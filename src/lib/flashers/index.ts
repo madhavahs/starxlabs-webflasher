@@ -25,13 +25,22 @@ function base64ToUint8Array(base64: string): Uint8Array {
 export async function flashFirmwareFromServer(
   firmwareId: string,
   port: WebSerialPort,
-  onProgress: ProgressCallback
+  onProgress: ProgressCallback,
+  variantId?: string
 ): Promise<void> {
   onProgress({ stage: "preparing", percent: 1, message: "Loading firmware..." });
 
-  const res = await fetch(`/api/firmwares/${encodeURIComponent(firmwareId)}/payload?raw=1`, {
-    cache: "no-store",
-  });
+  const params = new URLSearchParams({ raw: "1" });
+  if (variantId) {
+    params.set("variant", variantId);
+  }
+
+  const res = await fetch(
+    `/api/firmwares/${encodeURIComponent(firmwareId)}/payload?${params.toString()}`,
+    {
+      cache: "no-store",
+    }
+  );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || "Unable to load firmware from server.");

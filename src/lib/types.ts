@@ -18,6 +18,26 @@ export interface UnoConfig {
   verifyAfterFlash: boolean;
 }
 
+export interface FirmwareVariant {
+  id: string;
+  label: string;
+  boardType: BoardType;
+  fileName: string;
+  fileFormat: "bin" | "hex";
+  fileSize: number;
+  storedFileName: string;
+  espConfig?: EspConfig;
+  unoConfig?: UnoConfig;
+}
+
+export interface PublicFirmwareVariant {
+  id: string;
+  label: string;
+  boardType: BoardType;
+  fileFormat: "bin" | "hex";
+  fileSize: number;
+}
+
 export interface FirmwareProfile {
   id: string;
   slug: string;
@@ -32,6 +52,7 @@ export interface FirmwareProfile {
   storedFileName: string;
   espConfig?: EspConfig;
   unoConfig?: UnoConfig;
+  variants?: FirmwareVariant[];
   createdAt: string;
   updatedAt: string;
 }
@@ -46,6 +67,7 @@ export interface PublicFirmwareProfile {
   boardType: BoardType;
   fileFormat: "bin" | "hex";
   fileSize: number;
+  variants?: PublicFirmwareVariant[];
   updatedAt: string;
 }
 

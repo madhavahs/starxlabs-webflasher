@@ -9,14 +9,18 @@ import {
   verifySessionToken,
 } from "../auth";
 import {
+  addFirmwareVariant,
   createFirmware,
   deleteFirmware,
+  deleteFirmwareVariant,
   getDataDir,
   getFirmwareByIdOrSlug,
+  getFirmwareVariant,
   getStorageMode,
   listFirmwares,
   readFirmwareBytes,
   readFirmwareStream,
+  renameFirmwareVariant,
   toPublicProfile,
   updateFirmware,
 } from "../storage";
@@ -91,6 +95,54 @@ describe("auth & storage", () => {
 
     const deleted = await deleteFirmware(created.id);
     expect(deleted).toBe(true);
+    expect((await listFirmwares()).length).toBe(0);
+  });
+
+  it("supports multiple firmware file variants under a single profile", async () => {
+    const created = await createFirmware({
+      name: "Dual Code Kit",
+      version: "1.0.0",
+      description: "Two step firmware",
+      boardType: "esp32",
+      enabled: true,
+      fileName: "main-code.bin",
+      fileBuffer: Buffer.from([0xe9, 0x11, 0x22, 0x33]),
+    });
+
+    const withSecond = await addFirmwareVariant(created.id, {
+      label: "Calibration Code",
+      boardType: "esp32",
+      fileName: "calib.bin",
+      fileBuffer: Buffer.from([0xe9, 0xaa, 0xbb, 0xcc]),
+    });
+
+    expect(withSecond?.variants?.length).toBe(2);
+    expect(withSecond?.variants?.[0].label).toBe("main-code");
+    expect(withSecond?.variants?.[1].label).toBe("Calibration Code");
+
+    const pub = toPublicProfile(withSecond!);
+    expect(pub.variants?.length).toBe(2);
+    expect("storedFileName" in pub.variants![0]).toBe(false);
+
+    const secondVariant = getFirmwareVariant(withSecond!, withSecond!.variants![1].id);
+    expect(secondVariant).not.toBeNull();
+    const secondBytes = await readFirmwareBytes(withSecond!, secondVariant);
+    expect(Array.from(secondBytes)).toEqual([0xe9, 0xaa, 0xbb, 0xcc]);
+
+    const renamed = await renameFirmwareVariant(
+      created.id,
+      withSecond!.variants![0].id,
+      "Main Code"
+    );
+    expect(renamed?.variants?.[0].label).toBe("Main Code");
+
+    const afterRemove = await deleteFirmwareVariant(created.id, withSecond!.variants![1].id);
+    expect(afterRemove?.variants?.length).toBe(1);
+    await expect(
+      deleteFirmwareVariant(created.id, afterRemove!.variants![0].id)
+    ).rejects.toThrow(/last remaining/);
+
+    await deleteFirmware(created.id);
     expect((await listFirmwares()).length).toBe(0);
   });
 

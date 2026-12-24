@@ -8,15 +8,17 @@ import {
   Download,
   HelpCircle,
   Info,
+  Layers,
   Loader2,
   ShieldCheck,
   Upload,
   Usb,
+  X,
 } from "lucide-react";
 import { flashFirmwareFromServer } from "@/lib/flashers";
 import { FlashProgress, WebSerialPort } from "@/lib/flashers/types";
 import { findDriverByVendorId, USB_DRIVERS, UsbDriverInfo } from "@/lib/drivers";
-import { PublicFirmwareProfile } from "@/lib/types";
+import { PublicFirmwareProfile, PublicFirmwareVariant } from "@/lib/types";
 
 interface NavigatorWithSerial extends Navigator {
   serial?: {
@@ -43,6 +45,9 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
   const [loadingList, setLoadingList] = useState<boolean>(true);
   const [notFound, setNotFound] = useState<boolean>(false);
   const [selectedId, setSelectedId] = useState<string>(lockedFirmwareId ?? "");
+  const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
+  const [showVariantModal, setShowVariantModal] = useState<boolean>(false);
+  const [completedVariantIds, setCompletedVariantIds] = useState<Record<string, boolean>>({});
   const [port, setPort] = useState<WebSerialPort | null>(null);
   const [portLabel, setPortLabel] = useState<string>("");
   const [flashing, setFlashing] = useState<boolean>(false);
@@ -65,8 +70,16 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
           }
           const data = await res.json();
           if (data.firmware) {
-            setFirmwares([data.firmware]);
-            setSelectedId(data.firmware.id);
+            const fw = data.firmware as PublicFirmwareProfile;
+            setFirmwares([fw]);
+            setSelectedId(fw.id);
+            if (fw.variants && fw.variants.length > 1) {
+              setSelectedVariantId(null);
+              setShowVariantModal(true);
+            } else {
+              setSelectedVariantId(fw.variants?.[0]?.id ?? null);
+              setShowVariantModal(false);
+            }
           } else {
             setNotFound(true);
           }
@@ -94,6 +107,15 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
   }, [lockedFirmwareId]);
 
   const selectedFirmware = firmwares.find((f) => f.id === selectedId) ?? null;
+  const variants: PublicFirmwareVariant[] =
+    selectedFirmware?.variants && selectedFirmware.variants.length > 1
+      ? selectedFirmware.variants
+      : [];
+  const hasMultipleVariants = variants.length > 1;
+  const selectedVariant = hasMultipleVariants
+    ? variants.find((v) => v.id === selectedVariantId) ?? null
+    : null;
+  const activeBoardType = selectedVariant?.boardType ?? selectedFirmware?.boardType;
 
   async function handleConnectPort() {
     setErrorMsg("");
@@ -165,14 +187,26 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
 
   async function handleFlash() {
     if (!selectedFirmware || !port || flashing) return;
+    if (hasMultipleVariants && !selectedVariant) {
+      setShowVariantModal(true);
+      return;
+    }
     setErrorMsg("");
     setFlashing(true);
     setProgress({ stage: "preparing", percent: 0, message: "Starting upload..." });
 
     try {
-      await flashFirmwareFromServer(selectedFirmware.id, port, (p) => {
-        setProgress(p);
-      });
+      await flashFirmwareFromServer(
+        selectedFirmware.id,
+        port,
+        (p) => {
+          setProgress(p);
+        },
+        selectedVariant?.id
+      );
+      if (selectedVariant) {
+        setCompletedVariantIds((prev) => ({ ...prev, [selectedVariant.id]: true }));
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Firmware upload failed.";
       setErrorMsg(msg);
@@ -237,7 +271,7 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
             <>
               {/* Firmware Header (Locked) or Selector (Public Catalog) */}
               {isLockedMode && selectedFirmware ? (
-                <section className="flex items-start justify-between rounded-xl border border-indigo-500/40 bg-indigo-500/10 p-4">
+                <section className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-indigo-500/40 bg-indigo-500/10 p-4">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-base font-semibold text-white">
@@ -250,15 +284,37 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
                     {selectedFirmware.description && (
                       <p className="mt-1 text-sm text-zinc-300">{selectedFirmware.description}</p>
                     )}
+                    {hasMultipleVariants && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        {selectedVariant ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900/90 px-2.5 py-1 text-xs font-medium text-indigo-200 ring-1 ring-indigo-500/30">
+                            <Layers className="h-3.5 w-3.5 text-indigo-400" />
+                            Selected: {selectedVariant.label}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-200 ring-1 ring-amber-500/30">
+                            No code selected yet
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={flashing}
+                          onClick={() => setShowVariantModal(true)}
+                          className="rounded-lg border border-indigo-500/40 bg-indigo-600/20 px-2.5 py-1 text-xs font-medium text-indigo-200 hover:bg-indigo-600/30 disabled:opacity-50"
+                        >
+                          {selectedVariant ? "Switch Code" : "Select Code"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <span
-                    className={`ml-3 shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${
-                      selectedFirmware.boardType === "esp32"
+                    className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${
+                      activeBoardType === "esp32"
                         ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
                         : "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
                     }`}
                   >
-                    {selectedFirmware.boardType === "esp32" ? "ESP32" : "Arduino Uno"}
+                    {activeBoardType === "esp32" ? "ESP32" : "Arduino Uno"}
                   </span>
                 </section>
               ) : (
@@ -450,7 +506,7 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
                     <li>
                       Close any other software using the port (Arduino IDE, Serial Monitor, PlatformIO).
                     </li>
-                    {selectedFirmware?.boardType === "esp32" && (
+                    {activeBoardType === "esp32" && (
                       <>
                         <li>
                           If ESP32 fails to connect, hold the <strong>BOOT</strong> button while clicking{" "}
@@ -484,7 +540,13 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
 
                 <button
                   type="button"
-                  disabled={!serialSupported || !selectedFirmware || !port || flashing}
+                  disabled={
+                    !serialSupported ||
+                    !selectedFirmware ||
+                    !port ||
+                    flashing ||
+                    (hasMultipleVariants && !selectedVariant)
+                  }
                   onClick={handleFlash}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/20 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -496,7 +558,9 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
                   ) : (
                     <>
                       <Upload className="h-4 w-4" />
-                      Flash Firmware
+                      {selectedVariant
+                        ? `Flash "${selectedVariant.label}"`
+                        : "Flash Firmware"}
                     </>
                   )}
                 </button>
@@ -524,10 +588,22 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
                         style={{ width: `${progress.percent}%` }}
                       />
                     </div>
-                    {progress.stage === "done" && selectedFirmware?.boardType === "esp32" && (
+                    {progress.stage === "done" && activeBoardType === "esp32" && (
                       <p className="mt-2.5 text-xs font-medium text-emerald-300">
                         Next step: Press the <strong>Enable (EN / RST)</strong> button on your ESP32 board to run the uploaded firmware.
                       </p>
+                    )}
+                    {progress.stage === "done" && hasMultipleVariants && (
+                      <div className="mt-3 pt-2 border-t border-zinc-800/80">
+                        <button
+                          type="button"
+                          onClick={() => setShowVariantModal(true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+                        >
+                          <Layers className="h-3.5 w-3.5" />
+                          Select Another Code &amp; Upload
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}
@@ -539,9 +615,9 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
                       <p className="font-medium">Upload could not be completed</p>
                       <p className="text-rose-200/80">{errorMsg}</p>
                       <p className="text-xs text-rose-100/90">
-                        <strong>How to fix:</strong> Plug out your {selectedFirmware?.boardType === "esp32" ? "ESP32" : "board"} USB cable and reconnect it, click{" "}
+                        <strong>How to fix:</strong> Plug out your {activeBoardType === "esp32" ? "ESP32" : "board"} USB cable and reconnect it, click{" "}
                         <strong>Change Port</strong> to disconnect and reconnect the port, and try again
-                        {selectedFirmware?.boardType === "esp32"
+                        {activeBoardType === "esp32"
                           ? " (hold BOOT while clicking Flash if needed)."
                           : "."}
                       </p>
@@ -558,6 +634,82 @@ export default function FlasherClient({ lockedFirmwareId }: FlasherClientProps) 
           <span>StarxLabs WebFlasher • Direct USB browser flashing</span>
         </footer>
       </div>
+
+      {/* Multi-File Firmware Selection Popup */}
+      {showVariantModal && hasMultipleVariants && selectedFirmware && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
+                  {selectedFirmware.name}
+                </p>
+                <h2 className="mt-0.5 text-lg font-semibold text-white">
+                  Choose Firmware Code to Upload
+                </h2>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Select a file below, upload it to your board, then switch to the next file if
+                  needed.
+                </p>
+              </div>
+              {selectedVariant && (
+                <button
+                  type="button"
+                  onClick={() => setShowVariantModal(false)}
+                  className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-2.5">
+              {variants.map((v, idx) => {
+                const isSelected = selectedVariant?.id === v.id;
+                const isDone = Boolean(completedVariantIds[v.id]);
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedVariantId(v.id);
+                      setShowVariantModal(false);
+                      setProgress(null);
+                      setErrorMsg("");
+                    }}
+                    className={`flex w-full items-center justify-between rounded-xl border p-3.5 text-left transition ${
+                      isSelected
+                        ? "border-indigo-500 bg-indigo-500/15 ring-1 ring-indigo-500/40"
+                        : "border-zinc-800 bg-zinc-950/70 hover:border-indigo-500/60 hover:bg-zinc-950"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-xs font-semibold text-indigo-300">
+                        {idx + 1}
+                      </span>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-white">{v.label}</span>
+                          {isDone && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                              <CheckCircle2 className="h-3 w-3" />
+                              Uploaded
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-zinc-400">
+                          {v.boardType === "esp32" ? "ESP32" : "Arduino Uno"} • .{v.fileFormat}
+                        </p>
+                      </div>
+                    </div>
+                    <Upload className="h-4 w-4 shrink-0 text-indigo-400" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
